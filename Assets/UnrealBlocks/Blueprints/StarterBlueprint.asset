@@ -1,0 +1,154 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3fcb38d39938b134a93e38a7a943aba8, type: 3}
+  m_Name: StarterBlueprint
+  m_EditorClassIdentifier: UnrealBlocks.Editor::UnrealBlocks.BlueprintGraph
+  graphName: Event Graph
+  className: 
+  generatedScriptPath: 
+  targetActor: {fileID: 0}
+  nodes:
+  - id: f9c3d670
+    type: EventBeginPlay
+    position: {x: 20, y: 30}
+    text: 
+    variableId: 
+    prefab: {fileID: 0}
+    pins:
+    - id: then
+      label: Then
+      type: 0
+      direction: 1
+      defaultValue: 
+  - id: 422f5300
+    type: PrintString
+    position: {x: 272, y: 30}
+    text: 
+    variableId: 
+    prefab: {fileID: 0}
+    pins:
+    - id: exec
+      label: Exec
+      type: 0
+      direction: 0
+      defaultValue: 
+    - id: then
+      label: Then
+      type: 0
+      direction: 1
+      defaultValue: 
+    - id: string
+      label: In String
+      type: 4
+      direction: 0
+      defaultValue: Hello from Unreal Blocks!
+    - id: print_screen
+      label: Print to Screen
+      type: 1
+      direction: 0
+      defaultValue: true
+    - id: print_log
+      label: Print to Log
+      type: 1
+      direction: 0
+      defaultValue: true
+    - id: color
+      label: Text Color
+      type: 7
+      direction: 0
+      defaultValue: '#FFFFFFFF'
+    - id: duration
+      label: Duration
+      type: 3
+      direction: 0
+      defaultValue: 2.5
+  - id: 9424e748
+    type: Delay
+    position: {x: 20, y: 270}
+    text: 
+    variableId: 
+    prefab: {fileID: 0}
+    pins:
+    - id: exec
+      label: Exec
+      type: 0
+      direction: 0
+      defaultValue: 
+    - id: duration
+      label: Duration
+      type: 3
+      direction: 0
+      defaultValue: 1.0
+    - id: completed
+      label: Completed
+      type: 0
+      direction: 1
+      defaultValue: 
+  - id: 5d43115a
+    type: PrintString
+    position: {x: 272, y: 270}
+    text: 
+    variableId: 
+    prefab: {fileID: 0}
+    pins:
+    - id: exec
+      label: Exec
+      type: 0
+      direction: 0
+      defaultValue: 
+    - id: then
+      label: Then
+      type: 0
+      direction: 1
+      defaultValue: 
+    - id: string
+      label: In String
+      type: 4
+      direction: 0
+      defaultValue: Delay complete. Your Blueprint is running.
+    - id: print_screen
+      label: Print to Screen
+      type: 1
+      direction: 0
+      defaultValue: true
+    - id: print_log
+      label: Print to Log
+      type: 1
+      direction: 0
+      defaultValue: true
+    - id: color
+      label: Text Color
+      type: 7
+      direction: 0
+      defaultValue: '#90E24C'
+    - id: duration
+      label: Duration
+      type: 3
+      direction: 0
+      defaultValue: 3.0
+  edges:
+  - id: b467d0856f
+    fromNodeId: f9c3d670
+    fromPinId: then
+    toNodeId: 422f5300
+    toPinId: exec
+  - id: dedfa5e2dd
+    fromNodeId: 422f5300
+    fromPinId: then
+    toNodeId: 9424e748
+    toPinId: exec
+  - id: 49b0f558ad
+    fromNodeId: 9424e748
+    fromPinId: completed
+    toNodeId: 5d43115a
+    toPinId: exec
+  variables: []
