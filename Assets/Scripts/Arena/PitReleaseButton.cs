@@ -27,7 +27,8 @@ public class PitReleaseButton : MonoBehaviour
 
     void Press()
     {
-        if (pressed) return;
+        // The release is locked for the first part of the match, so a fight is never over in seconds.
+        if (pressed || (ArenaGame.Instance != null && !ArenaGame.Instance.PitArmed)) return;
         pressed = true;
         timer = 0f;
         if (hazards != null) hazards.OpenPit();
@@ -44,10 +45,9 @@ public class PitReleaseButton : MonoBehaviour
         if (!pressed)
         {
             // Also check by distance so a slow or sleeping robot still sets the button off.
-            RobotHealth[] all = FindObjectsByType<RobotHealth>(FindObjectsSortMode.None);
-            for (int i = 0; i < all.Length; i++)
+            for (int i = 0; i < RobotHealth.All.Count; i++)
             {
-                RobotHealth rh = all[i];
+                RobotHealth rh = RobotHealth.All[i];
                 if (rh == null || rh.IsDead) continue;
                 Vector3 p = rh.transform.position;
                 float dx = p.x - transform.position.x;

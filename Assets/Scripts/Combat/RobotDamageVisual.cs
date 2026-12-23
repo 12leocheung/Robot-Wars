@@ -14,9 +14,7 @@ public class RobotDamageVisual : MonoBehaviour
     private Transform weaponRoot;
     private RobotHealth health;
 
-    private static readonly List<GameObject> debris = new List<GameObject>();
     private static PhysicsMaterial debrisMat;
-    private const int MaxDebris = 40;
 
     void Awake()
     {
@@ -70,30 +68,98 @@ public class RobotDamageVisual : MonoBehaviour
     public int PanelsAttached { get { return attachedPanels.Count; } }
     public int PanelsTotal { get { return panels != null ? panels.Length : 0; } }
 
-    /// <summary>Bends the nearest body part inward at the hit point, making a permanent dent in its mesh.</summary>
-    public void Dent(Vector3 worldHit, Vector3 dir, float strength)
+    /// <summary>True if an armour panel still covers this spot.</summary>
+    public bool ArmourAt(Vector3 worldPoint)
     {
-        if (renderers == null || renderers.Length == 0) return;
+        for (int i = 0; i < attachedPanels.Count; i++)
+            if (attachedPanels[i] != null && (attachedPanels[i].position - worldPoint).sqrMagnitude < 0.55f * 0.55f) return true;
+        return false;
+    }
 
+    /// <summary>Body part closest to a world point, ignoring the weapon, the clear lid and torn-off pieces.</summary>
+    MeshRenderer NearestPart(Vector3 worldHit)
+    {
         MeshRenderer target = null;
-        float best = float.MaxValue;
+        float best = 0.6f;
+        if (renderers == null) return null;
         for (int i = 0; i < renderers.Length; i++)
         {
             MeshRenderer r = renderers[i];
-            if (r == null) continue;
-            if (!r.transform.IsChildOf(transform)) continue; // detached debris
+            if (r == null || r.name == "Lid" || r.name == "Puncture" || !r.transform.IsChildOf(transform)) continue;
             if (weaponRoot != null && r.transform.IsChildOf(weaponRoot)) continue;
-            if (r.name == "Lid") continue;
             MeshFilter mf = r.GetComponent<MeshFilter>();
             if (mf == null || mf.sharedMesh == null) continue;
             float d = (r.bounds.ClosestPoint(worldHit) - worldHit).sqrMagnitude;
-            if (d < best)
-            {
-                best = d;
-                target = r;
-            }
+            if (d < best) { best = d; target = r; }
         }
-        if (target == null || best > 0.6f) return;
+        return target;
+    }
+
+    private const int MaxPunctures = 14;
+    private readonly List<GameObject> punctures = new List<GameObject>();
+
+    /// <summary>A stabbing weapon leaves a dark hole with metal petals bent back around it.</summary>
+    public void Puncture(Vector3 worldHit, Vector3 dir, float radius)
+    {
+        MeshRenderer target = NearestPart(worldHit);
+        if (target == null) return;
+        Vector3 inward = dir.sqrMagnitude > 0.001f ? dir.normalized : -transform.up;
+        // Find the skin of the part: the vertex nearest to the hit that faces the blow.
+        Mesh skin = target.GetComponent<MeshFilter>().sharedMesh;
+        Vector3[] sv = skin.vertices, sn = skin.normals;
+        Vector3 hit = target.transform.InverseTransformPoint(worldHit), blow = target.transform.InverseTransformDirection(inward);
+        float best = float.MaxValue;
+        Vector3 normal = -blow;
+        Vector3 at = hit;
+        for (int i = 0; i < sv.Length; i++)
+        {
+            float d = (sv[i] - hit).sqrMagnitude + (Vector3.Dot(sn[i], blow) > -0.2f ? 1f : 0f);
+            if (d < best) { best = d; normal = sn[i]; at = sv[i]; }
+        }
+        at = hit - normal * Vector3.Dot(hit - at, normal); // keep the place that was struck, on the surface
+
+        const int n = 9;
+        Vector3[] v = new Vector3[n * 6];
+        Color[] c = new Color[v.Length];
+        Vector3[] nr = new Vector3[v.Length];
+        int[] t = new int[n * 12];
+        int k = 0;
+        for (int i = 0; i < n; i++)
+        {
+            float a0 = i * Mathf.PI * 2f / n, a1 = (i + 1) * Mathf.PI * 2f / n, am = (a0 + a1) * 0.5f;
+            Vector3 p0 = new Vector3(Mathf.Cos(a0), Mathf.Sin(a0), 0f) * radius, p1 = new Vector3(Mathf.Cos(a1), Mathf.Sin(a1), 0f) * radius;
+            Vector3 tip = new Vector3(Mathf.Cos(am), Mathf.Sin(am), 0f) * radius * Random.Range(1.25f, 1.7f) + Vector3.forward * radius * Random.Range(0.25f, 0.6f);
+            int b = i * 6;
+            v[b] = Vector3.zero; v[b + 1] = p0; v[b + 2] = p1; v[b + 3] = p0; v[b + 4] = tip; v[b + 5] = p1;
+            for (int q = 0; q < 6; q++)
+            {
+                nr[b + q] = Vector3.forward;
+                // Red low = bare torn metal, blue low = burnt black (see WornMetal.shader).
+                c[b + q] = q < 3 ? new Color(1f, 0f, 0f, 1f) : new Color(0f, 1f, 1f, 1f);
+            }
+            int[] tri = { b, b + 1, b + 2, b, b + 2, b + 1, b + 3, b + 4, b + 5, b + 3, b + 5, b + 4 };
+            for (int q = 0; q < 12; q++) t[k++] = tri[q];
+        }
+        Mesh mesh = new Mesh { name = "Puncture", vertices = v, normals = nr, colors = c, uv = new Vector2[v.Length], triangles = t };
+        GameObject go = new GameObject("Puncture");
+        go.transform.SetParent(target.transform, false);
+        go.transform.localPosition = at + normal * 0.004f;
+        go.transform.localRotation = Quaternion.LookRotation(normal);
+        go.AddComponent<MeshFilter>().sharedMesh = mesh;
+        MeshRenderer mr = go.AddComponent<MeshRenderer>();
+        mr.sharedMaterial = target.sharedMaterial;
+        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        dentedMeshes[mr] = mesh; // freed with the robot
+        punctures.RemoveAll(g => g == null);
+        punctures.Add(go);
+        if (punctures.Count > MaxPunctures) { Destroy(punctures[0]); punctures.RemoveAt(0); }
+    }
+
+    /// <summary>Bends the nearest body part inward at the hit point, making a permanent dent in its mesh.</summary>
+    public void Dent(Vector3 worldHit, Vector3 dir, float strength)
+    {
+        MeshRenderer target = NearestPart(worldHit);
+        if (target == null) return;
 
         Mesh mesh = EditableMesh(target);
         Transform tr = target.transform;
@@ -322,20 +388,12 @@ public class RobotDamageVisual : MonoBehaviour
         rb.linearVelocity = carried + push * Random.Range(kick * 0.6f, kick * 1.2f) + Vector3.up * Random.Range(2.2f, 4.2f) + Vector3.Cross(Vector3.up, push) * Random.Range(-1.5f, 1.5f);
         rb.angularVelocity = Random.insideUnitSphere * 10f;
 
-        // Keep the arena tidy: drop the oldest pieces when there are too many.
-        debris.RemoveAll(g => g == null);
-        debris.Add(piece.gameObject);
-        while (debris.Count > MaxDebris)
-        {
-            GameObject old = debris[0];
-            debris.RemoveAt(0);
-            if (old != null) Destroy(old);
-        }
+        foreach (Transform t in piece.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = RobotController.DebrisLayer;
+        piece.gameObject.AddComponent<Debris>();
 
         if (fx != null)
         {
-            fx.Sparks(center, Vector3.up, 1.3f);
-            fx.SmokePuff(center);
+            fx.Sparks(center, Vector3.up, 0.6f);
             // A torn-off battery pack keeps burning as it slides across the floor.
             if (piece.name == "Battery") fx.AttachLoop(piece, center, true, 0.9f);
         }

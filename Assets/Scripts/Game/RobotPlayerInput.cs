@@ -12,8 +12,18 @@ public class RobotPlayerInput : MonoBehaviour
         if (controller == null) return;
         float th, st;
         RWInput.GetDrive(out th, out st);
-        controller.throttle = th;
-        controller.steer = st;
+        if (MatchSettings.DriveAssist)
+        {
+            // Soft start for the keyboard and fine control around the centre of the stick.
+            st *= Mathf.Lerp(0.55f, 1f, Mathf.Abs(st));
+            controller.throttle = Mathf.MoveTowards(controller.throttle, th, Time.deltaTime * 6f);
+            controller.steer = Mathf.MoveTowards(controller.steer, st, Time.deltaTime * (Mathf.Abs(st) > 0.05f ? 5f : 12f));
+        }
+        else
+        {
+            controller.throttle = th;
+            controller.steer = st;
+        }
 
         bool spinner = controller.config != null && controller.config.IsSpinnerType();
         if (spinner)

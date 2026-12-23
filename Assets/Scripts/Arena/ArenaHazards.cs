@@ -26,6 +26,9 @@ public class ArenaHazards : MonoBehaviour
         {
             coverStart = pitCover.position;
             coverBody = pitCover.GetComponent<Rigidbody>();
+            // The painted stripe belongs to the cover and slides away with it.
+            GameObject stripe = GameObject.Find("PitCoverStripe");
+            if (stripe != null) stripe.transform.SetParent(pitCover, true);
         }
     }
 
@@ -57,10 +60,9 @@ public class ArenaHazards : MonoBehaviour
         }
 
         if (!pitOpen) return;
-        RobotHealth[] all = FindObjectsByType<RobotHealth>(FindObjectsSortMode.None);
-        for (int i = 0; i < all.Length; i++)
+        for (int i = RobotHealth.All.Count - 1; i >= 0; i--)
         {
-            RobotHealth rh = all[i];
+            RobotHealth rh = RobotHealth.All[i];
             if (rh == null || rh.IsDead) continue;
             Vector3 p = rh.transform.position;
             if (p.y > pitKillY) continue;
@@ -69,9 +71,8 @@ public class ArenaHazards : MonoBehaviour
             if (fx != null)
             {
                 fx.SmokePuff(p + Vector3.up * 0.5f);
-                fx.Sparks(p + Vector3.up * 0.5f, Vector3.up, 1.4f);
             }
-            rh.TakeDamage(9999f, p, Vector3.down, 0f, false);
+            rh.TakeDamage(9999f, p, Vector3.down, HitKind.Fire, null);
         }
     }
 }

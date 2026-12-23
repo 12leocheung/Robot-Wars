@@ -20,10 +20,9 @@ public class FloorFlipper : MonoBehaviour
     bool RobotOnPanel()
     {
         if (pivot == null) return false;
-        RobotHealth[] all = FindObjectsByType<RobotHealth>(FindObjectsSortMode.None);
-        for (int i = 0; i < all.Length; i++)
+        for (int i = RobotHealth.All.Count - 1; i >= 0; i--)
         {
-            RobotHealth rh = all[i];
+            RobotHealth rh = RobotHealth.All[i];
             if (rh == null || rh.IsDead) continue;
             Vector3 p = rh.transform.position;
             if (p.y < -0.8f) continue;
@@ -85,13 +84,11 @@ public class FloorFlipper : MonoBehaviour
         if (fx != null)
         {
             fx.Dust(center + Vector3.up * 0.1f, fwd, 1.4f);
-            fx.Sparks(center + Vector3.up * 0.2f, Vector3.up, 1.1f);
         }
 
-        RobotHealth[] all = FindObjectsByType<RobotHealth>(FindObjectsSortMode.None);
-        for (int i = 0; i < all.Length; i++)
+        for (int i = RobotHealth.All.Count - 1; i >= 0; i--)
         {
-            RobotHealth rh = all[i];
+            RobotHealth rh = RobotHealth.All[i];
             if (rh == null || rh.IsDead || rh.transform.position.y < -0.5f) continue;
             Vector3 d = rh.transform.position - center;
             d.y = 0f;
@@ -101,7 +98,7 @@ public class FloorFlipper : MonoBehaviour
             {
                 rb.AddForceAtPosition((Vector3.up * launchUp + fwd * launchForward) * rb.mass, Vector3.Lerp(rb.worldCenterOfMass, center + fwd * 0.9f, 0.28f), ForceMode.Impulse);
             }
-            rh.TakeDamage(damage, rh.transform.position + Vector3.up * 0.3f, (Vector3.up * 0.5f + fwd).normalized, 1.5f, false);
+            rh.TakeDamage(damage * 0.5f, rh.transform.position + Vector3.down * 0.2f, Vector3.up, HitKind.Blunt, null);
         }
     }
 }

@@ -1,7 +1,8 @@
+using System;
 using UnityEngine;
 
 /// <summary>A Robot Wars house robot: guards its corner, drives at robots that come close and strikes with its weapon.</summary>
-public class HouseRobot : MonoBehaviour
+public class HouseRobot : MonoBehaviour, IHittable
 {
     public string displayName = "House Robot";
     public float engageRadius = 5.5f;
@@ -26,6 +27,28 @@ public class HouseRobot : MonoBehaviour
     public Vector3 weaponAim = new Vector3(-20f, 0f, 0f);
     public Vector3 weaponStrike = new Vector3(80f, 0f, 0f);
 
+    [Header("Condition")]
+    public float maxHealth = 260f;
+    public bool stabs;              // lance or saw tip that goes through armour
+    public Transform spinner;       // saw blade or drill that turns
+    public Vector3 spinAxis = Vector3.right;
+    public Light eyeLight;
+
+    /// <summary>House robots and arena hazards hit softer on easier settings.</summary>
+    public static float DamageScale { get { return MatchSettings.Level == Difficulty.Easy ? 0.55f : (MatchSettings.Level == Difficulty.Hard ? 1.1f : 0.8f); } }
+    public static event Action<HouseRobot> OnKnockedOut;
+
+    public string DisplayName { get { return displayName; } }
+    public bool IsDead { get; private set; }
+    public Rigidbody Body { get { return body; } }
+    public float HealthFraction { get { return Mathf.Clamp01(health / maxHealth); } }
+
+    private float health;
+    private float stagger;
+    private float spin;
+    private float smokeTimer;
+    private RobotDamageVisual visual;
+
     private Rigidbody body;
     private Vector3 velocity;
     private float yawRate;
@@ -39,16 +62,61 @@ public class HouseRobot : MonoBehaviour
     void Awake()
     {
         body = GetComponent<Rigidbody>();
+        visual = gameObject.AddComponent<RobotDamageVisual>();
+        health = maxHealth;
+        gameObject.layer = RobotController.RobotLayer;
         homePos = new Vector3(transform.position.x, 0f, transform.position.z);
         homeRot = Quaternion.Euler(0f, transform.eulerAngles.y, 0f);
     }
 
-    public string DisplayName { get { return displayName; } }
+    /// <summary>Competitors can fight back: hits dent it, knock it off its stride and in the end put it out of the match.</summary>
+    public void TakeDamage(float amount, Vector3 point, Vector3 dir, HitKind kind, RobotHealth attacker)
+    {
+        if (IsDead || amount <= 0f) return;
+        health -= amount;
+        stagger = Mathf.Max(stagger, Mathf.Clamp(amount * 0.08f, 0.2f, 1.1f));
+        if (state == 1) { state = 4; timer = recoverTime; } // a good hit breaks off the attack
+        velocity += Vector3.ProjectOnPlane(dir, Vector3.up).normalized * Mathf.Clamp(amount * 0.06f, 0.1f, 1f);
+        visual.Dent(point, dir, amount * 1.4f);
+        if (kind == HitKind.Stab) visual.Puncture(point, dir, 0.06f);
+        ArenaFX fx = ArenaFX.Instance;
+        if (fx != null) fx.Sparks(point, -dir, Mathf.Clamp(amount / 8f, 0.2f, 1.6f));
+        if (health > 0f) return;
+
+        IsDead = true;
+        health = 0f;
+        velocity = Vector3.zero;
+        if (eyeLight != null) eyeLight.enabled = false;
+        if (fx != null)
+        {
+            fx.Explosion(transform.position + Vector3.up * 1.2f);
+            Destroy(fx.AttachLoop(transform, transform.position + Vector3.up * 1.2f, false, 1.6f).gameObject, 14f);
+        }
+        ArenaCamera.Shake(0.3f);
+        visual.Scorch(0.5f);
+        if (OnKnockedOut != null) OnKnockedOut(this);
+    }
+
+    void OnDestroy() { if (visual != null) Destroy(visual); }
 
     void Update()
     {
         float dt = Time.deltaTime;
+        spin = Mathf.MoveTowards(spin, IsDead ? 0f : (target != null || state != 0 ? 1500f : 220f), 900f * dt);
+        if (spinner != null) spinner.Rotate(spinAxis, spin * dt, Space.Self);
+        if (IsDead)
+        {
+            // Power gone: the weapon sinks and stays down.
+            if (weaponPivot != null) weaponPivot.localRotation = Quaternion.RotateTowards(weaponPivot.localRotation, Quaternion.Euler(weaponStrike), 40f * dt);
+            return;
+        }
+        if (HealthFraction < 0.4f && (smokeTimer -= dt) <= 0f)
+        {
+            smokeTimer = UnityEngine.Random.Range(0.4f, 0.9f);
+            if (ArenaFX.Instance != null) ArenaFX.Instance.SmokePuff(transform.position + Vector3.up * 1.2f);
+        }
         if (cooldown > 0f) cooldown -= dt;
+        if (stagger > 0f) { stagger -= dt; return; }
 
         if (weaponPivot != null)
         {
@@ -93,12 +161,14 @@ public class HouseRobot : MonoBehaviour
 
     void FixedUpdate()
     {
+        if (IsDead) return;
         float dt = Time.fixedDeltaTime;
         Vector3 pos = body.position;
         Vector3 faceDir = Vector3.zero;
         Vector3 moveDir = Vector3.zero;
 
-        if (state == 0)
+        if (stagger > 0f) { }
+        else if (state == 0)
         {
             if (target != null)
             {
@@ -162,10 +232,9 @@ public class HouseRobot : MonoBehaviour
     {
         target = null;
         float best = engageRadius;
-        RobotHealth[] all = FindObjectsByType<RobotHealth>(FindObjectsSortMode.None);
-        for (int i = 0; i < all.Length; i++)
+        for (int i = RobotHealth.All.Count - 1; i >= 0; i--)
         {
-            RobotHealth rh = all[i];
+            RobotHealth rh = RobotHealth.All[i];
             if (rh == null || rh.IsDead) continue;
             Vector3 p = rh.transform.position;
             if (p.y < -0.8f) continue;
@@ -187,18 +256,12 @@ public class HouseRobot : MonoBehaviour
         Vector3 fwd = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
         Vector3 hitPos = origin + fwd * hitReach;
         ArenaFX fx = ArenaFX.Instance;
-        if (fx != null)
-        {
-            fx.Sparks(hitPos + Vector3.up * 0.4f, Vector3.up, 1.5f);
-            fx.Dust(hitPos, fwd, 1.3f);
-            fx.SmokePuff(hitPos);
-        }
-        ArenaCamera.Shake(0.15f);
+        if (fx != null) fx.Dust(hitPos, fwd, 0.8f);
+        ArenaCamera.Shake(0.1f);
 
-        RobotHealth[] all = FindObjectsByType<RobotHealth>(FindObjectsSortMode.None);
-        for (int i = 0; i < all.Length; i++)
+        for (int i = RobotHealth.All.Count - 1; i >= 0; i--)
         {
-            RobotHealth rh = all[i];
+            RobotHealth rh = RobotHealth.All[i];
             if (rh == null || rh.IsDead) continue;
             Vector3 p = rh.transform.position;
             if (p.y < -0.8f) continue;
@@ -207,9 +270,11 @@ public class HouseRobot : MonoBehaviour
             if (d > hitReach + hitRadius) continue;
             if (d > 0.01f && Vector3.Angle(fwd, to) > hitHalfAngle) continue;
             Vector3 dir = d > 0.01f ? to / d : fwd;
-            dir.y = attackFlips ? 0.4f : 0.18f;
-            dir.Normalize();
-            rh.TakeDamage(attackDamage, p + Vector3.up * 0.45f, dir, attackKnockback, attackFlips);
+            Rigidbody rb = rh.Body;
+            Vector3 point = rb.ClosestPointOnBounds(origin + fwd * Mathf.Min(d, hitReach));
+            Vector3 push = dir * attackKnockback + Vector3.up * (attackFlips ? 4.2f : 1.0f);
+            rb.AddForceAtPosition(push * Mathf.Min(rb.mass, 170f), Vector3.Lerp(rb.worldCenterOfMass, point, attackFlips ? 0.45f : 0.2f), ForceMode.Impulse);
+            rh.TakeDamage(attackDamage * DamageScale, point, stabs ? fwd : (dir + Vector3.down * 0.6f).normalized, stabs ? HitKind.Stab : HitKind.Cut, null);
         }
     }
 

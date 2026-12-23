@@ -1,6 +1,6 @@
 using UnityEngine;
 
-/// <summary>Simple enemy driver: drives straight at the player, pivots when the player is behind it, and fires its weapon in range.</summary>
+/// <summary>Computer driver: picks a target, drives at it, spins its weapon up before going in, and fires in range. Works for any number of robots.</summary>
 public class RobotBrain : MonoBehaviour
 {
     [HideInInspector] public RobotController controller;
@@ -15,15 +15,68 @@ public class RobotBrain : MonoBehaviour
     private float hesitateTimer;
     private float hesitateCooldown;
 
+    private float retargetTimer;
+    private float spinUpCooldown;
+    private float rightTimer;
+    private RobotHealth self;
+
+    float Speed { get { return MatchSettings.Level == Difficulty.Easy ? 0.68f : (MatchSettings.Level == Difficulty.Hard ? 1f : 0.88f); } }
+
+    /// <summary>Closest robot that is still running. Whoever hit us last looks closer than they are.</summary>
+    void PickTarget()
+    {
+        retargetTimer = Random.Range(1.2f, 2.4f);
+        float best = float.MaxValue;
+        Transform pick = null;
+        foreach (RobotHealth h in RobotHealth.All)
+        {
+            if (h == self || h.IsDead) continue;
+            float d = Vector3.Distance(h.transform.position, transform.position);
+            if (self != null && self.LastAttacker == h && Time.time - self.LastAttackedAt < 6f) d *= 0.6f;
+            if (h.transform == target) d *= 0.8f; // do not dither between two targets
+            if (d < best) { best = d; pick = h.transform; }
+        }
+        target = pick;
+    }
+
+    /// <summary>On its back or side: work the weapon and the steering until it goes over, like a human driver.</summary>
+    void DriveUpright()
+    {
+        rightTimer += Time.deltaTime;
+        controller.throttle = 0f;
+        controller.steer = Mathf.Sin(rightTimer * 2.5f) > 0f ? 1f : -1f;
+        // It takes a moment to react, longer on easy.
+        controller.weaponHeld = controller.CanSelfRight && rightTimer > (MatchSettings.Level == Difficulty.Easy ? 2.2f : 1f);
+    }
+
+    /// <summary>Steers around gantry legs, posts and walls that are in the way of the target.</summary>
+    void AvoidPosts(Vector3 fwd, float dist, ref float throttle, ref float steer)
+    {
+        Vector3 from = transform.position + Vector3.up * 0.1f;
+        float look = Mathf.Min(2.8f, dist);
+        RaycastHit hit;
+        if (!Physics.SphereCast(from, 0.45f, fwd, out hit, look, 1 << 0, QueryTriggerInteraction.Ignore) || hit.normal.y > 0.4f) return;
+        float side = Vector3.Dot(hit.point - transform.position, transform.right);
+        steer = side > 0f ? -1f : 1f;
+        throttle = Mathf.Min(throttle, hit.distance < 0.9f ? 0.25f : 0.6f);
+    }
+
     void Start()
     {
+        self = GetComponent<RobotHealth>();
         sideDir = Random.value < 0.5f ? -1f : 1f;
         hesitateCooldown = Random.Range(2.5f, 5f);
     }
 
     void Update()
     {
-        if (controller == null || target == null) return;
+        if (controller == null) return;
+        retargetTimer -= Time.deltaTime;
+        RobotHealth th = target != null ? target.GetComponent<RobotHealth>() : null;
+        if (retargetTimer <= 0f || th == null || th.IsDead) PickTarget();
+        if (controller.NeedsRighting) { DriveUpright(); return; }
+        rightTimer = 0f;
+        if (target == null) { controller.throttle = controller.steer = 0f; controller.weaponHeld = false; return; }
 
         Vector3 to = target.position - transform.position;
         to.y = 0f;
@@ -72,8 +125,9 @@ public class RobotBrain : MonoBehaviour
         hesitateCooldown -= Time.deltaTime;
         if (hesitateCooldown <= 0f && reverseTimer <= 0f)
         {
-            hesitateCooldown = Random.Range(2.5f, 5.5f);
-            hesitateTimer = Random.Range(0.2f, 0.4f);
+            float skill = MatchSettings.Level == Difficulty.Easy ? 0.6f : (MatchSettings.Level == Difficulty.Hard ? 2.2f : 1f);
+            hesitateCooldown = Random.Range(2.5f, 5.5f) * skill;
+            hesitateTimer = Random.Range(0.25f, 0.5f) / skill;
         }
         if (hesitateTimer > 0f) hesitateTimer -= Time.deltaTime;
 
@@ -114,6 +168,12 @@ public class RobotBrain : MonoBehaviour
             throttle = 0.15f;
             steer = angle >= 0f ? 1f : -1f;
         }
+        else if (controller.Gripping)
+        {
+            // Holding on with the beak: push gently.
+            throttle = 0.3f;
+            steer = 0f;
+        }
         else if (dist < 1.25f)
         {
             // Very close: ease off instead of grinding against the player.
@@ -133,6 +193,18 @@ public class RobotBrain : MonoBehaviour
             }
             if (dist < 5f) steer += sideDir * 0.3f;
         }
+
+        // A spinner that has just hit something backs off until its weapon is up to speed again.
+        bool spinner = controller.config != null && controller.config.IsSpinnerType();
+        spinUpCooldown -= Time.deltaTime;
+        if (spinner && reverseTimer <= 0f && spinUpCooldown <= 0f && dist < 3f && selfWall > 2.2f && MatchSettings.Level != Difficulty.Easy
+            && controller.WeaponSpeedDeg < controller.config.weaponSpinSpeed * 0.4f)
+        {
+            reverseTimer = Random.Range(0.6f, 1.0f);
+            spinUpCooldown = Random.Range(2.5f, 4f);
+        }
+        if (reverseTimer <= 0f) AvoidPosts(fwd, dist, ref throttle, ref steer);
+        throttle *= Speed;
 
         if (hesitateTimer > 0f && reverseTimer <= 0f)
         {
@@ -184,13 +256,14 @@ public class RobotBrain : MonoBehaviour
         if (controller.config != null && controller.config.IsSpinnerType())
         {
             // Spinners: start the weapon when close and keep it running for a few seconds.
-            if (dist < 4.5f || reverseTimer > 0f) weaponTimer = 3f;
+            if (dist < 6.5f || reverseTimer > 0f) weaponTimer = 3f;
             else weaponTimer -= Time.deltaTime;
             controller.weaponHeld = weaponTimer > 0f;
         }
         else
         {
-            controller.weaponHeld = dist < 4f || reverseTimer > 0f;
+            // Arms fire when the target is in front and in reach, not at thin air.
+            controller.weaponHeld = controller.Gripping || (dist < 2.7f && Mathf.Abs(angle) < 40f);
         }
     }
 }

@@ -165,33 +165,32 @@ public class ArenaFX : MonoBehaviour
     /// <summary>Electrical short-circuit sparks: blue-white arcs and a soft blue flash.</summary>
     public void Arcs(Vector3 pos, Vector3 dir, int count = 12)
     {
-        Emit(arcPS, pos, dir, Mathf.Clamp(count, 2, 40));
-        Flash(pos, new Color(0.55f, 0.75f, 1f), 5f, 3.5f, 0.09f);
+        Emit(arcPS, pos, dir, Mathf.Clamp(count / 2, 1, 12));
+        Flash(pos, new Color(0.55f, 0.75f, 1f), 2f, 2.5f, 0.08f);
     }
 
     public void Sparks(Vector3 pos, Vector3 dir, float scale = 1f)
     {
-        Emit(sparkPS, pos, dir, Mathf.RoundToInt(Mathf.Clamp(34f * scale, 12f, 130f)));
-        Emit(emberPS, pos, dir + Vector3.up * 0.5f, Mathf.RoundToInt(Mathf.Clamp(6f * scale, 2f, 24f)));
-        Flash(pos, new Color(1f, 0.68f, 0.32f), 9f * scale, 5.5f, 0.12f);
+        Emit(sparkPS, pos, dir, Mathf.RoundToInt(Mathf.Clamp(9f * scale, 2f, 30f)));
+        Emit(emberPS, pos, dir + Vector3.up * 0.5f, Mathf.RoundToInt(Mathf.Clamp(1.4f * scale, 0f, 5f)));
+        Flash(pos, new Color(1f, 0.68f, 0.32f), 2.6f * scale, 4f, 0.09f);
     }
 
     /// <summary>Thin stream of sparks from metal dragging along the floor or a wall.</summary>
     public void Scrape(Vector3 pos, Vector3 dir, float scale)
     {
-        Emit(sparkPS, pos, dir, Mathf.RoundToInt(Mathf.Lerp(3f, 10f, scale)));
+        Emit(sparkPS, pos, dir, Mathf.RoundToInt(Mathf.Lerp(1f, 3f, scale)));
     }
 
-    public void SmokePuff(Vector3 pos) { Emit(smokePS, pos, Vector3.up, 4); }
+    public void SmokePuff(Vector3 pos) { Emit(smokePS, pos, Vector3.up, 2); }
     public void FireBurst(Vector3 pos, int count) { Emit(firePS, pos, Vector3.up, count); }
 
     public void Explosion(Vector3 pos)
     {
-        Sparks(pos, Vector3.up, 4f);
-        Emit(emberPS, pos, Vector3.up, 50);
-        FireBurst(pos, 34);
-        for (int i = 0; i < 4; i++) Emit(smokePS, pos + Random.insideUnitSphere * 0.4f, Vector3.up, 7);
-        Flash(pos, new Color(1f, 0.58f, 0.25f), 60f, 18f, 0.45f);
+        Sparks(pos, Vector3.up, 3f);
+        FireBurst(pos, 11);
+        for (int i = 0; i < 3; i++) Emit(smokePS, pos + Random.insideUnitSphere * 0.4f, Vector3.up, 5);
+        Flash(pos, new Color(1f, 0.58f, 0.25f), 18f, 11f, 0.35f);
     }
 
     /// <summary>Creates a looping fire or smoke emitter attached to a robot.</summary>
@@ -209,9 +208,9 @@ public class ArenaFX : MonoBehaviour
         main.startSize = fire ? new ParticleSystem.MinMaxCurve(0.14f * scale, 0.38f * scale) : new ParticleSystem.MinMaxCurve(0.25f * scale, 0.5f * scale);
         main.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
         main.gravityModifier = fire ? -0.3f : -0.04f;
-        main.maxParticles = 90;
+        main.maxParticles = 45;
         ParticleSystem.EmissionModule em = ps.emission;
-        em.rateOverTime = fire ? 70f * scale : 13f * scale;
+        em.rateOverTime = fire ? 22f * scale : 7f * scale;
         ParticleSystem.ShapeModule sh = ps.shape;
         sh.shapeType = ParticleSystemShapeType.Cone;
         sh.angle = fire ? 10f : 14f;
@@ -240,7 +239,7 @@ public class ArenaFX : MonoBehaviour
             l.color = new Color(1f, 0.52f, 0.2f);
             l.range = 5f;
             l.shadows = LightShadows.None;
-            lightGo.AddComponent<FireFlicker>().power = 5f * scale;
+            lightGo.AddComponent<FireFlicker>().power = 1.8f * scale;
         }
         return ps;
     }

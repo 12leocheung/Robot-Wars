@@ -252,11 +252,6 @@ public static class ArenaSceneBuilder
         Material coverM = SurfaceLibrary.Make("PitCover", new Color(0.2f, 0.2f, 0.21f), new SurfaceLibrary.Look { metallic = 0.8f, smooth = 0.5f, edge = 0.8f, scratch = 0.9f, grime = 0.7f });
         Material buttonM = SurfaceLibrary.Glow("PitButton", new Color(0.8f, 0.04f, 0.03f), 1.6f);
         Material warningM = SurfaceLibrary.Glow("HazardWarning", new Color(1f, 0.32f, 0.03f), 8f);
-        Material redM = SurfaceLibrary.Paint("HouseRed", new Color(0.38f, 0.025f, 0.02f));
-        Material greenM = SurfaceLibrary.Paint("HouseGreen", new Color(0.075f, 0.17f, 0.06f));
-        Material purpleM = SurfaceLibrary.Paint("HousePurple", new Color(0.09f, 0.055f, 0.13f));
-        Material glowRedM = SurfaceLibrary.Glow("GlowRed", new Color(0.95f, 0.08f, 0.04f), 7f);
-        Material glowYellowM = SurfaceLibrary.Glow("GlowYellow", new Color(1f, 0.62f, 0.08f), 6f);
 
         string physPath = RobotBuilder.MatDir + "/ArenaPhysics.physicMaterial";
         PhysicsMaterial phys = AssetDatabase.LoadAssetAtPath<PhysicsMaterial>(physPath);
@@ -326,13 +321,7 @@ public static class ArenaSceneBuilder
         BuildHazards(et, phys, pitM, coverM, steelM, darkM, blackM, yellowM, bladeM, buttonM, warningM);
 
         // ---------- house robots ----------
-        GameObject houseRoot = new GameObject("HouseRobots");
-        houseRoot.transform.SetParent(et, false);
-        Transform ht = houseRoot.transform;
-        BuildShunt(ht, new Vector3(-10.2f, 0f, -10.2f), darkM, blackM, steelM, redM, bladeM, glowRedM);
-        BuildMatilda(ht, new Vector3(10.2f, 0f, -10.2f), greenM, blackM, yellowM, steelM, bladeM, glowYellowM);
-        BuildDeadMetal(ht, new Vector3(-10.2f, 0f, 10.2f), darkM, blackM, purpleM, steelM, bladeM, yellowM);
-        BuildSirKillalot(ht, new Vector3(10.2f, 0f, 10.2f), darkM, blackM, steelM, redM, bladeM, glowRedM);
+        BuildHouseRobots(et);
 
         // ---------- lighting ----------
         RenderSettings.skybox = null;
@@ -576,6 +565,102 @@ public static class ArenaSceneBuilder
     // House robots
     // ------------------------------------------------------------------
 
+    /// <summary>Rebuilds only the four house robots in the Arena scene and leaves everything else as it is.</summary>
+    [MenuItem("Robot Wars/Rebuild House Robots")]
+    public static void RebuildHouseRobots()
+    {
+        if (Application.isPlaying) { Debug.LogWarning("Stop Play mode first."); return; }
+        Scene scene = SceneManager.GetActiveScene();
+        if (scene.path != ScenePath)
+        {
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            scene = EditorSceneManager.OpenScene(ScenePath);
+        }
+        GameObject old = GameObject.Find("HouseRobots");
+        Transform parent = old != null ? old.transform.parent : null;
+        if (old != null)
+        {
+            foreach (MeshFilter mf in old.GetComponentsInChildren<MeshFilter>(true))
+                if (mf.sharedMesh != null && AssetDatabase.IsSubAsset(mf.sharedMesh)) AssetDatabase.RemoveObjectFromAsset(mf.sharedMesh);
+            UnityEngine.Object.DestroyImmediate(old);
+        }
+        Geo.BeginBank("Assets/Meshes/HouseRobotMeshes.asset");
+        BuildHouseRobots(parent);
+        AssetDatabase.SaveAssets();
+        EditorSceneManager.MarkSceneDirty(scene);
+        EditorSceneManager.SaveScene(scene);
+    }
+
+    static void BuildHouseRobots(Transform parent)
+    {
+        GameObject houseRoot = new GameObject("HouseRobots");
+        houseRoot.transform.SetParent(parent, false);
+        Transform ht = houseRoot.transform;
+        Material steelM = SurfaceLibrary.Steel("HazardSteel", 0.34f, 0.5f);
+        Material darkM = SurfaceLibrary.Paint("HouseDark", new Color(0.10f, 0.105f, 0.12f));
+        Material blackM = SurfaceLibrary.Rubber();
+        Material yellowM = SurfaceLibrary.Hazard("HazardYellow", 0.16f);
+        Material bladeM = SurfaceLibrary.Steel("HazardBlade", 0.66f, 0.78f);
+        Material redM = SurfaceLibrary.Paint("HouseRed", new Color(0.46f, 0.03f, 0.022f));
+        Material greenM = SurfaceLibrary.Paint("HouseGreen", new Color(0.10f, 0.23f, 0.08f));
+        Material purpleM = SurfaceLibrary.Paint("HousePurple", new Color(0.17f, 0.085f, 0.25f));
+        Material glowRedM = SurfaceLibrary.Glow("GlowRed", new Color(0.95f, 0.08f, 0.04f), 7f);
+        Material glowYellowM = SurfaceLibrary.Glow("GlowYellow", new Color(1f, 0.62f, 0.08f), 6f);
+        BuildShunt(ht, new Vector3(-10.2f, 0f, -10.2f), darkM, blackM, steelM, redM, bladeM, glowRedM, yellowM);
+        BuildMatilda(ht, new Vector3(10.2f, 0f, -10.2f), greenM, blackM, yellowM, steelM, bladeM, glowYellowM, darkM);
+        BuildDeadMetal(ht, new Vector3(-10.2f, 0f, 10.2f), darkM, blackM, purpleM, steelM, bladeM, glowYellowM, yellowM);
+        BuildSirKillalot(ht, new Vector3(10.2f, 0f, 10.2f), darkM, blackM, steelM, redM, bladeM, glowRedM, yellowM);
+    }
+
+    /// <summary>Armoured fender over a track, with a hazard edge, rivets and stays.</summary>
+    static void Fender(Geo g, float x, float len, float y, float w, Material plate, Material steel, Material trim)
+    {
+        float a = len * 0.5f, s = Mathf.Sign(x);
+        g.Mat(plate).At(x, 0f, 0f).Prism(w, 0.012f, P(-a, y - 0.14f), P(-a + 0.02f, y - 0.16f), P(-a + 0.2f, y), P(a - 0.2f, y), P(a - 0.02f, y - 0.16f), P(a, y - 0.14f), P(a - 0.18f, y + 0.045f), P(-a + 0.18f, y + 0.045f));
+        g.Mat(trim).At(x + s * (w * 0.5f + 0.008f), y + 0.01f, 0f).Box(0.018f, 0.08f, len - 0.5f, 0.004f, false);
+        g.Mat(steel).Bolts(new Vector3(x + s * w * 0.32f, y + 0.045f, -a + 0.3f), new Vector3(x + s * w * 0.32f, y + 0.045f, a - 0.3f), 9, Vector3.up, 0.018f);
+        for (int i = -1; i <= 1; i += 2) g.At(x - s * w * 0.35f, y - 0.1f, i * a * 0.55f).Box(0.05f, 0.22f, 0.09f, 0.008f, false);
+    }
+
+    /// <summary>Hydraulic ram: thick cylinder, bright rod, end eyes.</summary>
+    static void Ram(Geo g, Vector3 a, Vector3 b, float r, Material body, Material rod)
+    {
+        Vector3 mid = Vector3.Lerp(a, b, 0.58f);
+        g.Mat(body).At(0f, 0f, 0f).Tube(r, 16, false, a, mid);
+        g.Tube(r * 1.2f, 16, false, Vector3.Lerp(a, mid, 0.9f), mid);
+        g.Mat(rod).Tube(r * 0.55f, 12, false, mid, b);
+        g.At(b, Quaternion.identity).Cyl(r * 1.1f, r * 2f, 16, 0.006f);
+        g.At(a, Quaternion.identity).Cyl(r * 1.1f, r * 2f, 16, 0.006f);
+    }
+
+    /// <summary>Headlight in a steel ring.</summary>
+    static void Lamp(Geo g, Vector3 p, float r, Material ring, Material glow)
+    {
+        g.Mat(ring).At(p, Quaternion.Euler(0f, 90f, 0f)).Cyl(r * 1.3f, 0.08f, 22, 0.01f);
+        g.Mat(glow).At(p + Vector3.forward * 0.03f, Quaternion.Euler(0f, 90f, 0f)).Cyl(r, 0.06f, 20, 0.02f);
+    }
+
+    /// <summary>A part that turns: saw blade or drill.</summary>
+    static Transform Spinner(Geo g, Transform pivot, string name, Vector3 pos)
+    {
+        return g.Emit(pivot, name, pos).transform;
+    }
+
+    /// <summary>A soft light on the front, because the corners of the arena are dark.</summary>
+    static Light HouseLight(GameObject root, Vector3 pos, Color c)
+    {
+        GameObject go = new GameObject("FrontLight");
+        go.transform.SetParent(root.transform, false);
+        go.transform.localPosition = pos;
+        Light l = go.AddComponent<Light>();
+        l.type = LightType.Point;
+        l.color = c;
+        l.intensity = 9f;
+        l.range = 5.5f;
+        l.shadows = LightShadows.None;
+        return l;
+    }
+
     static Vector2 P(float z, float y) { return new Vector2(z, y); }
 
     /// <summary>Rubber track unit with road wheels and grousers.</summary>
@@ -642,7 +727,7 @@ public static class ArenaSceneBuilder
         rb.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
     }
 
-    static void BuildShunt(Transform parent, Vector3 pos, Material darkM, Material blackM, Material steelM, Material redM, Material bladeM, Material glowM)
+    static void BuildShunt(Transform parent, Vector3 pos, Material darkM, Material blackM, Material steelM, Material redM, Material bladeM, Material glowM, Material yellowM)
     {
         GameObject root = MakeHouseRoot(parent, "House_Shunt", pos);
         Transform t = root.transform;
@@ -663,6 +748,20 @@ public static class ArenaSceneBuilder
             g.Bolts(new Vector3(s * 0.75f, 0.97f, 0.62f), new Vector3(s * 0.75f, 1.0f, -0.9f), 6, Vector3.up, 0.02f);
         }
         g.Mat(glowM).At(0f, 1.63f, -0.45f, 0f, 0f, 90f).Cyl(0.07f, 0.12f, 18, 0.03f);
+        for (int s = -1; s <= 1; s += 2)
+        {
+            Fender(g, s * 1.05f, 2.75f, 0.80f, 0.46f, redM, steelM, yellowM);
+            Ram(g, new Vector3(s * 0.36f, 0.72f, 0.86f), new Vector3(s * 0.36f, 0.62f, 1.38f), 0.055f, darkM, bladeM);
+            Lamp(g, new Vector3(s * 0.36f, 1.12f, 0.28f), 0.085f, steelM, glowM);
+            // Door, side windows and grab rail.
+            g.Mat(darkM).At(s * 0.53f, 1.26f, -0.42f).Box(0.02f, 0.24f, 0.62f, 0.006f, false);
+            g.Mat(steelM).At(0f, 0f, 0f).Tube(0.016f, 8, true, new Vector3(s * 0.6f, 1.02f, 0.0f), new Vector3(s * 0.62f, 1.44f, -0.1f), new Vector3(s * 0.62f, 1.44f, -0.76f), new Vector3(s * 0.6f, 1.02f, -0.86f));
+            g.Mat(yellowM).At(s * 0.8f, 0.5f, 1.505f, -8f, 0f, 0f).Box(0.3f, 0.34f, 0.012f, 0.003f, false);
+        }
+        // Scoop stiffeners and bolts, front grille, rear radiator.
+        for (int i = -2; i <= 2; i++) g.Mat(redM).At(i * 0.42f, 0.44f, 1.31f).Box(0.045f, 0.66f, 0.1f, 0.008f, false);
+        g.Mat(steelM).Bolts(new Vector3(-0.95f, 0.86f, 1.5f), new Vector3(0.95f, 0.86f, 1.5f), 11, Vector3.forward, 0.02f);
+        for (int i = 0; i < 6; i++) g.Mat(steelM).At(0f, 0.36f + i * 0.09f, -1.26f).Box(1.1f, 0.03f, 0.05f, 0.005f, false);
         g.Emit(t, "Body");
 
         Transform pivot = MakePivot(root, new Vector3(0f, 1.65f, 0.15f));
@@ -676,13 +775,16 @@ public static class ArenaSceneBuilder
         HouseRobot hr = root.AddComponent<HouseRobot>();
         hr.displayName = "SHUNT";
         hr.engageRadius = 5.5f; hr.maxRoam = 2.4f; hr.moveSpeed = 1.5f; hr.turnSpeed = 85f;
-        hr.attackRange = 2.6f; hr.attackDamage = 14f; hr.attackKnockback = 4.5f; hr.attackFlips = false;
-        hr.attackCooldown = 1.7f; hr.windupTime = 0.34f; hr.hitReach = 2.4f; hr.hitRadius = 1.5f;
+        hr.attackRange = 2.6f; hr.attackDamage = 7f; hr.attackKnockback = 2.6f; hr.attackFlips = false;
+        hr.attackCooldown = 2.8f; hr.windupTime = 0.34f; hr.hitReach = 2.4f; hr.hitRadius = 1.5f;
         hr.hitHalfAngle = 65f; hr.hitHeight = 0.5f;
+        hr.maxHealth = 260f;
+        hr.eyeLight = HouseLight(root, new Vector3(0f, 1.5f, 1.7f), new Color(1f, 0.72f, 0.55f));
+        hr.stabs = true;
         hr.weaponPivot = pivot; hr.weaponRest = new Vector3(0f, 0f, 0f); hr.weaponAim = new Vector3(-25f, 0f, 0f); hr.weaponStrike = new Vector3(100f, 0f, 0f);
     }
 
-    static void BuildMatilda(Transform parent, Vector3 pos, Material greenM, Material blackM, Material yellowM, Material steelM, Material bladeM, Material glowM)
+    static void BuildMatilda(Transform parent, Vector3 pos, Material greenM, Material blackM, Material yellowM, Material steelM, Material bladeM, Material glowM, Material darkM)
     {
         GameObject root = MakeHouseRoot(parent, "House_Matilda", pos);
         Transform t = root.transform;
@@ -706,26 +808,49 @@ public static class ArenaSceneBuilder
         }
         g.Mat(steelM).At(0f, 0f, 0f).Prism(1.9f, 0.01f, P(1.05f, 0.42f), P(1.05f, 0.3f), P(1.8f, 0.02f), P(1.82f, 0.045f));
         g.Mat(yellowM).At(0f, 0.13f, 1.62f, 26f, 0f, 0f).Box(1.85f, 0.012f, 0.18f, 0.003f, false);
+        for (int s = -1; s <= 1; s += 2)
+        {
+            Fender(g, s * 1.02f, 2.55f, 0.72f, 0.42f, greenM, steelM, yellowM);
+            // Riveted flank armour, exhaust and ears.
+            g.Mat(darkM).At(s * 0.79f, 0.92f, -0.1f, 0f, 0f, s * 6f).Box(0.035f, 0.42f, 1.3f, 0.01f);
+            g.Mat(steelM).Bolts(new Vector3(s * 0.82f, 1.08f, -0.66f), new Vector3(s * 0.82f, 1.08f, 0.46f), 7, Vector3.right * s, 0.02f);
+            g.Bolts(new Vector3(s * 0.83f, 0.76f, -0.66f), new Vector3(s * 0.83f, 0.76f, 0.46f), 7, Vector3.right * s, 0.02f);
+            g.Mat(steelM).At(0f, 0f, 0f).Tube(0.045f, 12, true, new Vector3(s * 0.55f, 0.9f, -1.1f), new Vector3(s * 0.62f, 1.1f, -1.3f), new Vector3(s * 0.62f, 1.45f, -1.32f));
+            g.Mat(greenM).At(s * 0.36f, 1.4f, 0.86f, -24f, 0f, -s * 24f).Box(0.2f, 0.24f, 0.05f, 0.02f);
+            Ram(g, new Vector3(s * 0.7f, 0.5f, 0.95f), new Vector3(s * 0.7f, 0.2f, 1.5f), 0.05f, darkM, bladeM);
+        }
+        // Snout with nostrils and teeth.
+        g.Mat(darkM).At(0f, 0.82f, 1.62f).Box(0.42f, 0.24f, 0.06f, 0.02f);
+        for (int s = -1; s <= 1; s += 2) g.Mat(steelM).At(s * 0.1f, 0.84f, 1.65f, 0f, 90f, 0f).Cyl(0.05f, 0.03f, 16, 0.006f);
+        for (int i = -2; i <= 2; i++) g.Mat(bladeM).At(i * 0.13f, 0.6f, 1.46f, 30f, 0f, 0f).Box(0.05f, 0.13f, 0.04f, 0.012f, false);
         g.Emit(t, "Body");
 
         Transform pivot = MakePivot(root, new Vector3(0f, 1.25f, -1.0f));
         Geo w = new Geo();
         for (int s = -1; s <= 1; s += 2) w.Mat(steelM).At(s * 0.13f, 0f, 0f).Prism(0.04f, 0.01f, P(0.15f, -0.08f), P(0.15f, 0.12f), P(-1.5f, 0.34f), P(-1.66f, 0.25f), P(-1.5f, 0.16f));
-        w.Mat(bladeM).At(0f, 0.25f, -1.55f).Prism(0.05f, 0.005f, Saw(0.46f, 16));
-        w.Mat(yellowM).At(0f, 0.25f, -1.55f).Cyl(0.13f, 0.14f, 24, 0.008f);
+        w.Mat(darkM).At(0f, 0.13f, -0.35f).Box(0.34f, 0.2f, 0.4f, 0.02f);
+        w.Mat(yellowM).At(0f, 0.36f, -1.3f, -8f, 0f, 0f).Box(0.2f, 0.03f, 0.66f, 0.006f, false);
+        Geo b = new Geo();
+        b.Mat(bladeM).At(0f, 0f, 0f).Prism(0.05f, 0.005f, Saw(0.46f, 16));
+        b.Mat(yellowM).At(0f, 0f, 0f).Cyl(0.13f, 0.14f, 24, 0.008f);
+        for (int i = 0; i < 5; i++) b.Mat(darkM).At(Quaternion.Euler(i * 72f, 0f, 0f) * new Vector3(0f, 0.27f, 0f), Quaternion.identity).Cyl(0.05f, 0.056f, 14, 0.003f);
+        Transform saw = Spinner(b, pivot, "TailBlade", new Vector3(0f, 0.25f, -1.55f));
         w.Emit(pivot, "TailSaw");
 
         AddHouseCollider(root, new Vector3(0f, 0.95f, 0f), new Vector3(2.3f, 1.9f, 2.8f), 480f);
         HouseRobot hr = root.AddComponent<HouseRobot>();
         hr.displayName = "MATILDA";
         hr.engageRadius = 5.5f; hr.maxRoam = 2.4f; hr.moveSpeed = 1.4f; hr.turnSpeed = 70f;
-        hr.attackRange = 2.7f; hr.attackDamage = 16f; hr.attackKnockback = 6.5f; hr.attackFlips = true;
-        hr.attackCooldown = 2.1f; hr.windupTime = 0.42f; hr.hitReach = 2.7f; hr.hitRadius = 1.7f;
+        hr.attackRange = 2.7f; hr.attackDamage = 8f; hr.attackKnockback = 2.8f; hr.attackFlips = true;
+        hr.attackCooldown = 3.2f; hr.windupTime = 0.42f; hr.hitReach = 2.7f; hr.hitRadius = 1.7f;
         hr.hitHalfAngle = 68f; hr.hitHeight = 0.5f;
+        hr.maxHealth = 260f;
+        hr.eyeLight = HouseLight(root, new Vector3(0f, 1.4f, 2.1f), new Color(1f, 0.82f, 0.55f));
+        hr.spinner = saw;
         hr.weaponPivot = pivot; hr.weaponRest = new Vector3(-10f, 0f, 0f); hr.weaponAim = new Vector3(25f, 0f, 0f); hr.weaponStrike = new Vector3(175f, 0f, 0f);
     }
 
-    static void BuildDeadMetal(Transform parent, Vector3 pos, Material darkM, Material blackM, Material purpleM, Material steelM, Material bladeM, Material glowM)
+    static void BuildDeadMetal(Transform parent, Vector3 pos, Material darkM, Material blackM, Material purpleM, Material steelM, Material bladeM, Material glowM, Material yellowM)
     {
         GameObject root = MakeHouseRoot(parent, "House_DeadMetal", pos);
         Transform t = root.transform;
@@ -747,13 +872,31 @@ public static class ArenaSceneBuilder
             g.Mat(bladeM).At(s * 0.5f, 0.42f, 1.95f, 0f, -s * 40f, 0f).Box(0.06f, 0.16f, 0.22f, 0.01f, false);
             g.Mat(glowM).At(s * 0.3f, 1.0f, 0.78f, 0f, 90f, 0f).Cyl(0.06f, 0.06f, 18, 0.015f);
         }
+        for (int s = -1; s <= 1; s += 2)
+        {
+            Fender(g, s * 0.98f, 2.25f, 0.70f, 0.4f, purpleM, steelM, yellowM);
+            Ram(g, new Vector3(s * 0.62f, 0.62f, 0.55f), new Vector3(s * 0.52f, 0.46f, 1.35f), 0.05f, darkM, bladeM);
+            // Horns, jaw teeth, hoses.
+            g.Mat(bladeM).At(0f, 0f, 0f).Tube(0.045f, 12, true, new Vector3(s * 0.4f, 1.08f, 0.62f), new Vector3(s * 0.62f, 1.3f, 0.72f), new Vector3(s * 0.66f, 1.58f, 0.92f));
+            for (int i = 0; i < 3; i++) g.Mat(bladeM).At(s * (0.12f + i * 0.15f), 0.72f, 0.98f, 28f, 0f, 0f).Box(0.06f, 0.16f, 0.05f, 0.014f, false);
+            g.Mat(blackM).At(0f, 0f, 0f).Tube(0.028f, 8, true, new Vector3(s * 0.45f, 0.9f, -0.6f), new Vector3(s * 0.8f, 1.05f, -0.3f), new Vector3(s * 0.75f, 0.8f, 0.4f), new Vector3(s * 0.55f, 0.55f, 0.8f));
+            g.Mat(steelM).Bolts(new Vector3(s * 0.46f, 1.13f, 0.42f), new Vector3(s * 0.46f, 1.19f, -0.62f), 6, Vector3.up, 0.02f);
+        }
+        // Ribcage engine block and rear fan.
+        g.Mat(darkM).At(0f, 0.95f, -0.98f).Box(0.7f, 0.4f, 0.14f, 0.02f);
+        g.Mat(steelM).At(0f, 0.95f, -1.06f, 0f, 90f, 0f).Cyl(0.17f, 0.05f, 24, 0.01f);
         g.Emit(t, "Body");
 
         Transform pivot = MakePivot(root, new Vector3(0f, 1.25f, 0.35f));
         Geo w = new Geo();
         for (int s = -1; s <= 1; s += 2) w.Mat(steelM).At(s * 0.1f, 0f, 0f).Prism(0.035f, 0.01f, P(-0.2f, -0.1f), P(-0.2f, 0.12f), P(1.25f, 0.09f), P(1.42f, 0f), P(1.25f, -0.09f));
-        w.Mat(bladeM).At(0f, 0f, 1.3f).Prism(0.03f, 0.004f, Saw(0.5f, 24));
-        w.Mat(darkM).At(0f, 0f, 1.3f).Cyl(0.12f, 0.16f, 24, 0.008f);
+        w.Mat(darkM).At(0f, 0.16f, 0.15f).Box(0.26f, 0.22f, 0.4f, 0.02f);
+        w.Mat(purpleM).At(0f, 0f, 0f).Prism(0.09f, 0.01f, P(0.85f, 0.3f), P(1.1f, 0.52f), P(1.4f, 0.57f), P(1.4f, 0.53f), P(1.12f, 0.46f), P(0.9f, 0.27f));
+        Geo b = new Geo();
+        b.Mat(bladeM).At(0f, 0f, 0f).Prism(0.03f, 0.004f, Saw(0.5f, 24));
+        b.Mat(darkM).At(0f, 0f, 0f).Cyl(0.12f, 0.16f, 24, 0.008f);
+        for (int i = 0; i < 6; i++) b.Mat(purpleM).At(Quaternion.Euler(i * 60f, 0f, 0f) * new Vector3(0f, 0.3f, 0f), Quaternion.identity).Cyl(0.045f, 0.036f, 14, 0.003f);
+        Transform saw = Spinner(b, pivot, "SawBlade", new Vector3(0f, 0f, 1.3f));
         w.Mat(blackM).At(0f, 0f, 0f).Tube(0.02f, 8, true, new Vector3(0f, 0.1f, -0.15f), new Vector3(0f, 0.2f, 0.4f), new Vector3(0f, 0.06f, 1.0f));
         w.Emit(pivot, "SawArm");
 
@@ -761,13 +904,16 @@ public static class ArenaSceneBuilder
         HouseRobot hr = root.AddComponent<HouseRobot>();
         hr.displayName = "DEAD METAL";
         hr.engageRadius = 5.5f; hr.maxRoam = 2.4f; hr.moveSpeed = 1.6f; hr.turnSpeed = 100f;
-        hr.attackRange = 2.4f; hr.attackDamage = 15f; hr.attackKnockback = 5f; hr.attackFlips = false;
-        hr.attackCooldown = 1.8f; hr.windupTime = 0.36f; hr.hitReach = 2.4f; hr.hitRadius = 1.45f;
+        hr.attackRange = 2.4f; hr.attackDamage = 7f; hr.attackKnockback = 2.2f; hr.attackFlips = false;
+        hr.attackCooldown = 2.8f; hr.windupTime = 0.36f; hr.hitReach = 2.4f; hr.hitRadius = 1.45f;
         hr.hitHalfAngle = 65f; hr.hitHeight = 0.5f;
+        hr.maxHealth = 240f;
+        hr.eyeLight = HouseLight(root, new Vector3(0f, 1.4f, 1.7f), new Color(0.86f, 0.7f, 1f));
+        hr.spinner = saw;
         hr.weaponPivot = pivot; hr.weaponRest = new Vector3(-42f, 0f, 0f); hr.weaponAim = new Vector3(-62f, 0f, 0f); hr.weaponStrike = new Vector3(24f, 0f, 0f);
     }
 
-    static void BuildSirKillalot(Transform parent, Vector3 pos, Material darkM, Material blackM, Material steelM, Material redM, Material bladeM, Material glowM)
+    static void BuildSirKillalot(Transform parent, Vector3 pos, Material darkM, Material blackM, Material steelM, Material redM, Material bladeM, Material glowM, Material yellowM)
     {
         GameObject root = MakeHouseRoot(parent, "House_SirKillalot", pos);
         Transform t = root.transform;
@@ -793,6 +939,20 @@ public static class ArenaSceneBuilder
         g.Mat(darkM).At(-1.2f, 2.05f, 0.65f, 8f, 0f, 0f).Box(0.26f, 0.28f, 1.15f, 0.03f);
         g.Mat(steelM).At(0f, 0f, 0f).Tube(0.045f, 12, false, new Vector3(-1.2f, 2.28f, 0.2f), new Vector3(-1.2f, 2.16f, 1.1f));
         for (int s = -1; s <= 1; s += 2) g.Mat(bladeM).At(-1.2f, 1.96f, 1.2f, 0f, 0f, 90f).Prism(0.1f, 0.012f, P(0f, 0f), P(0.1f, s * 0.24f), P(0.45f, s * 0.26f), P(0.72f, s * 0.05f), P(0.42f, s * 0.13f), P(0.15f, s * 0.08f));
+        for (int s = -1; s <= 1; s += 2)
+        {
+            Fender(g, s * 1.3f, 3.0f, 0.90f, 0.54f, darkM, steelM, yellowM);
+            Lamp(g, new Vector3(s * 0.7f, 0.8f, 1.16f), 0.09f, steelM, glowM);
+            Ram(g, new Vector3(s * 0.4f, 1.02f, 0.5f), new Vector3(s * 0.34f, 1.66f, 0.34f), 0.05f, darkM, bladeM);
+            // Shoulder spikes, rivets, exhaust stacks.
+            for (int i = 0; i < 3; i++) g.Mat(bladeM).At(s * (0.8f + i * 0.13f), 2.52f - i * 0.05f, 0f, 0f, 0f, 90f - s * 14f).Lathe(14, 0.004f, new Vector2(0f, 0f), new Vector2(0f, 0.05f), new Vector2(0.2f, 0.006f), new Vector2(0.21f, 0f));
+            g.Mat(steelM).Bolts(new Vector3(s * 0.52f, 1.74f, 0.56f), new Vector3(s * 0.52f, 2.24f, 0.62f), 5, Vector3.forward, 0.022f);
+            g.Mat(steelM).At(0f, 0f, 0f).Tube(0.06f, 14, true, new Vector3(s * 0.34f, 1.7f, -0.56f), new Vector3(s * 0.38f, 2.0f, -0.74f), new Vector3(s * 0.38f, 2.66f, -0.78f));
+        }
+        // Skirt plates, belt and backpack.
+        for (int i = -2; i <= 2; i++) g.Mat(i % 2 == 0 ? redM : steelM).At(i * 0.24f, 1.2f, 0.5f, -14f, 0f, 0f).Box(0.21f, 0.34f, 0.04f, 0.012f);
+        g.Mat(yellowM).At(0f, 0.78f, 1.27f, -36f, 0f, 0f).Box(1.1f, 0.16f, 0.014f, 0.004f, false);
+        g.Mat(darkM).At(0f, 1.98f, -0.66f).Box(0.6f, 0.62f, 0.2f, 0.03f);
         g.Emit(t, "Body");
 
         Transform pivot = MakePivot(root, new Vector3(1.2f, 2.2f, 0.1f));
@@ -800,23 +960,29 @@ public static class ArenaSceneBuilder
         w.Mat(darkM).At(0f, 0f, 0.6f).Box(0.28f, 0.3f, 1.2f, 0.03f);
         w.Mat(steelM).At(0f, 0f, 1.35f, 0f, 90f, 0f).Cyl(0.24f, 0.5f, 28, 0.015f);
         w.Mat(redM).At(0f, 0f, 1.2f, 0f, 90f, 0f).Cyl(0.255f, 0.08f, 28, 0.008f);
-        // Fluted lance.
-        w.Mat(bladeM).At(0f, 0f, 1.6f, 0f, -90f, 0f).Lathe(28, 0.01f, new Vector2(0f, 0f), new Vector2(0f, 0.17f), new Vector2(0.2f, 0.16f), new Vector2(1.15f, 0.015f), new Vector2(1.17f, 0f));
+        Ram(w, new Vector3(0f, 0.22f, 0.1f), new Vector3(0f, 0.24f, 1.05f), 0.045f, darkM, bladeM);
+        // Fluted drill lance.
+        Geo b = new Geo();
+        b.Mat(bladeM).At(0f, 0f, 0f, 0f, -90f, 0f).Lathe(28, 0.01f, new Vector2(0f, 0f), new Vector2(0f, 0.17f), new Vector2(0.2f, 0.16f), new Vector2(1.15f, 0.015f), new Vector2(1.17f, 0f));
         for (int i = 0; i < 4; i++)
         {
-            Vector3[] helix = new Vector3[7];
-            for (int k = 0; k < 7; k++) { float a = i * 90f + k * 55f, rr = Mathf.Lerp(0.165f, 0.03f, k / 6f); helix[k] = new Vector3(0f, 0f, 1.75f + k * 0.15f) + Quaternion.Euler(0f, 0f, a) * new Vector3(rr, 0f, 0f); }
-            w.Mat(steelM).At(0f, 0f, 0f).Tube(0.02f, 6, true, helix);
+            Vector3[] helix = new Vector3[9];
+            for (int k = 0; k < 9; k++) { float a = i * 90f + k * 55f, rr = Mathf.Lerp(0.168f, 0.03f, k / 8f); helix[k] = new Vector3(0f, 0f, 0.12f + k * 0.12f) + Quaternion.Euler(0f, 0f, a) * new Vector3(rr, 0f, 0f); }
+            b.Mat(steelM).At(0f, 0f, 0f).Tube(0.022f, 6, true, helix);
         }
+        Transform drill = Spinner(b, pivot, "Drill", new Vector3(0f, 0f, 1.6f));
         w.Emit(pivot, "Lance");
 
         AddHouseCollider(root, new Vector3(0f, 1.45f, 0f), new Vector3(2.9f, 2.9f, 3.2f), 800f);
         HouseRobot hr = root.AddComponent<HouseRobot>();
         hr.displayName = "SIR KILLALOT";
         hr.engageRadius = 6f; hr.maxRoam = 2.4f; hr.moveSpeed = 1.0f; hr.turnSpeed = 55f;
-        hr.attackRange = 3.0f; hr.attackDamage = 24f; hr.attackKnockback = 7.5f; hr.attackFlips = false;
-        hr.attackCooldown = 2.5f; hr.windupTime = 0.5f; hr.hitReach = 3.2f; hr.hitRadius = 1.9f;
+        hr.attackRange = 3.0f; hr.attackDamage = 11f; hr.attackKnockback = 3f; hr.attackFlips = false;
+        hr.attackCooldown = 3.6f; hr.windupTime = 0.5f; hr.hitReach = 3.2f; hr.hitRadius = 1.9f;
         hr.hitHalfAngle = 70f; hr.hitHeight = 0.9f;
+        hr.maxHealth = 380f;
+        hr.eyeLight = HouseLight(root, new Vector3(0f, 2.0f, 2.1f), new Color(1f, 0.72f, 0.6f));
+        hr.spinner = drill; hr.spinAxis = Vector3.forward; hr.stabs = true;
         hr.weaponPivot = pivot; hr.weaponRest = new Vector3(-25f, 0f, 0f); hr.weaponAim = new Vector3(-48f, 0f, 0f); hr.weaponStrike = new Vector3(28f, 0f, 0f);
     }
 }

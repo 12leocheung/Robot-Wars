@@ -20,6 +20,53 @@ public static class PhysicsCheck
         }
     }
 
+    /// <summary>Drives every robot into a wall and a hammer post with the weapon running. Reports how far any part of the weapon gets into them.</summary>
+    public static string Solid()
+    {
+        if (!Application.isPlaying) return "needs play mode";
+        fixedUpdate = typeof(RobotController).GetMethod("FixedUpdate", BindingFlags.NonPublic | BindingFlags.Instance);
+        SimulationMode old = Physics.simulationMode;
+        Physics.simulationMode = SimulationMode.Script;
+        StringBuilder sb = new StringBuilder();
+        Transform post = GameObject.Find("Hammer_A").transform.Find("Post");
+        try
+        {
+            foreach (GameObject pf in Resources.LoadAll<GameObject>("Robots"))
+            {
+                sb.Append(pf.name.PadRight(12));
+                for (int k = 0; k < 2; k++)
+                {
+                    Vector3 pos = k == 0 ? new Vector3(3f, 0.31f, 8f) : new Vector3(post.position.x, 0.31f, post.position.z) + new Vector3(0f, 0f, post.position.z > 0f ? -4f : 4f);
+                    Quaternion rot = k == 0 || post.position.z > 0f ? Quaternion.identity : Quaternion.Euler(0f, 180f, 0f);
+                    GameObject go = Object.Instantiate(pf, pos, rot);
+                    List<RobotController> rs = new List<RobotController> { go.GetComponent<RobotController>() };
+                    Transform w = go.transform.Find("Weapon");
+                    rs[0].weaponHeld = true;
+                    Step(rs, 1.5f);
+                    float top = rs[0].WeaponSpeedDeg, deep = 0f;
+                    rs[0].throttle = 1f;
+                    Step(rs, 2.5f, () =>
+                    {
+                        foreach (Collider c in w.GetComponentsInChildren<Collider>())
+                        {
+                            if (!c.enabled) continue;
+                            foreach (Collider o in Physics.OverlapBox(c.bounds.center, c.bounds.extents, Quaternion.identity, RobotController.SolidMask, QueryTriggerInteraction.Ignore))
+                            {
+                                Vector3 d; float depth;
+                                if (Physics.ComputePenetration(c, c.transform.position, c.transform.rotation, o, o.transform.position, o.transform.rotation, out d, out depth)) deep = Mathf.Max(deep, depth);
+                            }
+                        }
+                    });
+                    sb.Append(k == 0 ? " | wall" : " | post").Append(" depth=" + (deep * 100f).ToString("F1") + "cm wpn " + top.ToString("F0") + "->" + rs[0].WeaponSpeedDeg.ToString("F0") + " z=" + go.transform.position.z.ToString("F2"));
+                    Object.DestroyImmediate(go);
+                }
+                sb.AppendLine();
+            }
+        }
+        finally { Physics.simulationMode = old; }
+        return sb + "post at " + post.position;
+    }
+
     public static string Run()
     {
         if (!Application.isPlaying) return "needs play mode";
@@ -83,8 +130,8 @@ public static class PhysicsCheck
             }
             Physics.SyncTransforms();
             float[] up = new float[c]; t = 0f;
-            Step(rs, 9f, () => { t += Time.fixedDeltaTime; for (int i = 0; i < c; i++) { if (rs[i].transform.up.y > 0.9f) { if (up[i] == 0f) up[i] = t; } else up[i] = 0f; } });
-            for (int i = 0; i < c; i++) sb.AppendLine(line[i] + " | righted=" + (up[i] > 0f ? up[i].ToString("F1") + "s" : "NO") + " y=" + (rs[i].transform.position.y - 100f).ToString("F2"));
+            Step(rs, 9f, () => { t += Time.fixedDeltaTime; for (int i = 0; i < c; i++) { bool work = rs[i].NeedsRighting; rs[i].weaponHeld = work && rs[i].CanSelfRight; rs[i].steer = work ? (Mathf.Sin(t * 2.5f) > 0f ? 1f : -1f) : 0f; } for (int i = 0; i < c; i++) { if (rs[i].transform.up.y > 0.9f) { if (up[i] == 0f) up[i] = t; } else up[i] = 0f; } });
+            for (int i = 0; i < c; i++) sb.AppendLine(line[i] + " | righted=" + (up[i] > 0f ? up[i].ToString("F1") + "s" : "NO") + (rs[i].CanSelfRight ? "" : " (cannot, wheels " + rs[i].GroundedWheels + " up " + rs[i].transform.up.y.ToString("F2") + " stuck " + rs[i].NeedsRighting + ")") + " y=" + (rs[i].transform.position.y - 100f).ToString("F2"));
         }
         finally
         {

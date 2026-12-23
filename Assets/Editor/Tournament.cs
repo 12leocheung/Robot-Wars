@@ -9,16 +9,17 @@ using UnityEngine;
 public static class Tournament
 {
     const string Log = "Library/tournament.log";
-    const float Limit = 45f;
+    const float Limit = 180f;
 
-    class Side { public GameObject go; public RobotController c; public RobotHealth h; public int hits; public float dealt, top, flipped; public string name; }
+    class Side { public GameObject go; public RobotController c; public RobotHealth h; public int hits; public float dealt, env, top, flipped; public string name; }
 
-    public static string Run(int offsets, float maxRealSeconds)
+    public static string Run(int offsets, float maxRealSeconds, int first = 0)
     {
         if (!Application.isPlaying) return "needs play mode";
         ArenaGame game = Object.FindAnyObjectByType<ArenaGame>();
         game.enabled = false;
         foreach (RobotController r in Object.FindObjectsByType<RobotController>()) Object.Destroy(r.gameObject);
+        foreach (HouseRobot h in Object.FindObjectsByType<HouseRobot>()) h.gameObject.SetActive(MatchSettings.HouseRobots);
         Camera cam = Camera.main;
         cam.enabled = false;
         GameObject[] pf = Resources.LoadAll<GameObject>("Robots");
@@ -27,7 +28,7 @@ public static class Tournament
         float[] win = new float[pf.Length], fights = new float[pf.Length], hits = new float[pf.Length], dealt = new float[pf.Length];
         File.WriteAllText(Log, "");
         float t0 = Time.realtimeSinceStartup, start = 0f, down0 = 0f, down1 = 0f;
-        int n = -1;
+        int n = first - 1;
         Side a = null, b = null;
         Time.timeScale = 8f;
         EditorApplication.CallbackFunction cb = null;
@@ -51,7 +52,7 @@ public static class Tournament
                 fights[p[0]]++; fights[p[1]]++;
                 if (w >= 0) win[p[w]]++; else { win[p[0]] += 0.5f; win[p[1]] += 0.5f; }
                 hits[p[0]] += a.hits; hits[p[1]] += b.hits; dealt[p[0]] += a.dealt; dealt[p[1]] += b.dealt;
-                File.AppendAllText(Log, a.name + " v " + b.name + ": " + how + " " + (w < 0 ? "-" : (w == 0 ? a.name : b.name)) + " t=" + t.ToString("F0") + "s hits " + a.hits + "/" + b.hits + " dealt " + a.dealt.ToString("F0") + "/" + b.dealt.ToString("F0") + " maxY " + a.top.ToString("F1") + "/" + b.top.ToString("F1") + " flipped " + a.flipped.ToString("F0") + "/" + b.flipped.ToString("F0") + "s\n");
+                File.AppendAllText(Log, a.name + " v " + b.name + ": " + how + " " + (w < 0 ? "-" : (w == 0 ? a.name : b.name)) + " t=" + t.ToString("F0") + "s hits " + a.hits + "/" + b.hits + " dealt " + a.dealt.ToString("F0") + "/" + b.dealt.ToString("F0") + " arena/fire/falls " + a.env.ToString("F0") + "/" + b.env.ToString("F0") + " maxY " + a.top.ToString("F1") + "/" + b.top.ToString("F1") + " flipped " + a.flipped.ToString("F0") + "/" + b.flipped.ToString("F0") + "s\n");
                 Object.Destroy(a.go); Object.Destroy(b.go);
                 foreach (Rigidbody rb in Object.FindObjectsByType<Rigidbody>())
                     if (rb.transform.parent == null && rb.GetComponent<RobotController>() == null && rb.mass < 60f && !rb.isKinematic) Object.Destroy(rb.gameObject);
@@ -90,8 +91,7 @@ public static class Tournament
     {
         RobotBrain br = s.go.AddComponent<RobotBrain>();
         br.controller = s.c; br.target = o.go.transform;
-        s.c.opponent = o.h;
-        o.h.OnDamaged += (h, amount) => { s.dealt += amount; if (amount > 5f) s.hits++; };
+        o.h.OnDamaged += (h, amount) => { if (h.LastAttacker == s.h && h.LastAttackedAt == Time.time) s.dealt += amount; else s.env += amount; if (amount > 5f) s.hits++; };
     }
 
     static void Track(Side s)
@@ -100,6 +100,6 @@ public static class Tournament
         if (s.go.transform.up.y < 0.3f) s.flipped += Time.deltaTime;
     }
 
-    static bool Down(Side s) { return s.c.powerCut || (s.c.GroundedWheels == 0 && s.c.body.linearVelocity.magnitude < 0.5f); }
+    static bool Down(Side s) { return s.c.powerCut || s.c.NeedsRighting || (s.c.GroundedWheels == 0 && s.c.body.linearVelocity.magnitude < 0.5f); }
 }
 #endif

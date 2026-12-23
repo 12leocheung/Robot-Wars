@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>Health, damage, fire and death for one robot.</summary>
-public class RobotHealth : MonoBehaviour
+public class RobotHealth : MonoBehaviour, IHittable
 {
     public RobotConfig config;
     public float currentHealth = 100f;
@@ -74,34 +74,49 @@ public class RobotHealth : MonoBehaviour
     {
         config = GetComponent<RobotConfig>();
         visual = GetComponent<RobotDamageVisual>();
+        Body = GetComponent<Rigidbody>();
         if (config != null) currentHealth = config.maxHealth;
         batteryHealth = batteryMax;
-        BurnPerSecond = 1.6f;
+        BurnPerSecond = 0.7f;
         DriveGlitchFactor = 1f;
         WeaponGlitchFactor = 1f;
     }
 
-    public void TakeDamage(float amount, Vector3 point, Vector3 dir, float knockback, bool flipUp, bool applyForce = true)
+    /// <summary>Every competitor robot in the arena, living or dead.</summary>
+    public static readonly List<RobotHealth> All = new List<RobotHealth>();
+    void OnEnable() { All.Add(this); }
+    void OnDisable() { All.Remove(this); }
+
+    public Rigidbody Body { get; private set; }
+    public bool isPlayer;
+    /// <summary>Total damage this robot has done to other robots. The judges use it.</summary>
+    public float DamageDealt { get; private set; }
+    public RobotHealth LastAttacker { get; private set; }
+    public float LastAttackedAt { get; private set; }
+
+    /// <summary>Applies the damage of one blow. The caller works out the energy; the armour, the place that was hit
+    /// and the kind of blow decide what it does. Knockback is up to the caller.</summary>
+    public void TakeDamage(float amount, Vector3 point, Vector3 dir, HitKind kind, RobotHealth attacker)
     {
         if (IsDead || amount <= 0f) return;
+
+        bool armoured = visual != null && visual.ArmourAt(point);
+        if (kind == HitKind.Blunt || kind == HitKind.Cut) amount *= armoured ? 0.75f : 1.2f;
+        if (isPlayer && attacker != null) amount *= MatchSettings.EnemyDamageScale;
+        if (attacker != null && attacker != this)
+        {
+            attacker.DamageDealt += Mathf.Min(amount, currentHealth);
+            LastAttacker = attacker;
+            LastAttackedAt = Time.time;
+        }
 
         currentHealth -= amount;
         if (OnDamaged != null) OnDamaged(this, amount);
 
         ArenaFX fx = ArenaFX.Instance;
-        if (fx != null) fx.Sparks(point, dir, Mathf.Clamp(amount / 12f, 0.6f, 2f));
-
-        Rigidbody rb = GetComponent<Rigidbody>();
-        if (rb != null && applyForce)
-        {
-            float force = amount * Mathf.Max(0.5f, knockback) * 4f;
-            rb.AddForceAtPosition((dir.normalized + Vector3.up * (flipUp ? 1.3f : 0.25f)) * force, point, ForceMode.Impulse);
-            if (flipUp)
-            {
-                // Flippers throw the opponent up and over.
-                rb.AddForceAtPosition(Vector3.up * (rb.mass * 4.4f), transform.position + transform.forward * 0.9f, ForceMode.Impulse);
-            }
-        }
+        if (fx != null && kind != HitKind.Fire) fx.Sparks(point, dir, Mathf.Clamp(amount / 8f, 0.2f, 1.8f));
+        // A spike goes through the plate and into whatever is behind it.
+        float parts = kind == HitKind.Stab ? 1.4f : 1f;
 
         float fraction = config != null && config.maxHealth > 0f ? currentHealth / config.maxHealth : 0f;
 
@@ -111,10 +126,10 @@ public class RobotHealth : MonoBehaviour
             Transform bat = visual.FindAttached("Battery");
             if (bat != null && (point - bat.position).sqrMagnitude < 0.58f * 0.58f)
             {
-                batteryHealth = Mathf.Max(0f, batteryHealth - amount * 0.35f);
+                batteryHealth = Mathf.Max(0f, batteryHealth - amount * 0.28f * parts);
                 if (batteryHealth <= 0f) OnBatteryDestroyed(point, dir);
                 // A hard hit on a weak battery starts a short fuse: smoke, sparks, then an explosion.
-                else if (amount >= 9f && batteryHealth < 55f && !fuseLit && !BatteryLost && UnityEngine.Random.value < 0.4f)
+                else if (amount >= 9f && batteryHealth < 40f && !fuseLit && !BatteryLost && UnityEngine.Random.value < 0.15f)
                 {
                     StartBatteryFuse(bat.position, dir);
                 }
@@ -123,7 +138,7 @@ public class RobotHealth : MonoBehaviour
             Transform mb = visual.FindAttached("Motherboard");
             if (mb != null && (point - mb.position).sqrMagnitude < 0.58f * 0.58f)
             {
-                motherboardHealth -= amount * 1.15f;
+                motherboardHealth -= amount * 1.15f * parts;
                 if (fx != null) fx.Arcs(point, dir, 10);
                 if (motherboardHealth <= 45f) DamageMotherboard(mb.position, dir);
             }
@@ -131,7 +146,7 @@ public class RobotHealth : MonoBehaviour
             Transform eng = visual.FindAttached("Engine");
             if (eng != null && (point - eng.position).sqrMagnitude < 0.6f * 0.6f)
             {
-                engineHealth -= amount * 1.1f;
+                engineHealth -= amount * 1.1f * parts;
                 if (fx != null) fx.SmokePuff(point);
                 if (engineHealth <= 45f) DamageEngine(eng.position, dir);
             }
@@ -149,14 +164,18 @@ public class RobotHealth : MonoBehaviour
             }
         }
 
-        // Random fire hit or badly damaged robot: ignite.
-        if (!IsBurning && (fraction < 0.30f || UnityEngine.Random.value < 0.06f))
+        // A heavy hit now and then starts a small fire, more often on a badly damaged robot.
+        if (!IsBurning && amount >= 5f && UnityEngine.Random.value < (fraction < 0.30f ? 0.15f : 0.015f))
         {
             Ignite();
         }
 
         // Dent the struck body part on every hit.
-        if (visual != null) visual.Dent(point, dir, amount);
+        if (visual != null && kind != HitKind.Fire)
+        {
+            visual.Dent(point, dir, amount);
+            if (kind == HitKind.Stab) visual.Puncture(point, dir, Mathf.Clamp(0.03f + amount * 0.004f, 0.035f, 0.075f));
+        }
 
         // Rip off armor panels at 75%, 50% and 25% health.
         while (nextRipStage < 3 && fraction <= 1f - (nextRipStage + 1) * 0.25f)
@@ -201,8 +220,8 @@ public class RobotHealth : MonoBehaviour
         if (fx != null)
         {
             Vector3 pos = transform.position + transform.up * 0.35f;
-            if (fireFx == null) fireFx = fx.AttachLoop(transform, pos, true, 1f);
-            if (smokeFx == null) smokeFx = fx.AttachLoop(transform, pos, false, 1f);
+            if (fireFx == null) fireFx = fx.AttachLoop(transform, pos, true, 0.7f);
+            if (smokeFx == null) smokeFx = fx.AttachLoop(transform, pos, false, 0.8f);
         }
     }
 
@@ -218,16 +237,16 @@ public class RobotHealth : MonoBehaviour
         if (visual != null) visual.RipBattery(point, dir, fx);
         if (fx != null)
         {
-            fx.FireBurst(point, 18);
+            fx.FireBurst(point, 6);
             fx.SmokePuff(point);
             fx.Arcs(point, dir, 12);
         }
         // A shorted battery pack catches fire and burns for a while.
-        BurnPerSecond = 5f;
+        BurnPerSecond = 1.5f;
         Ignite();
-        burnTimeLeft = 6f;
+        burnTimeLeft = 4f;
         // It may go into thermal runaway and explode after a short, sparking fuse.
-        if (UnityEngine.Random.value < 0.6f) StartBatteryFuse(point, dir);
+        if (UnityEngine.Random.value < 0.25f) StartBatteryFuse(point, dir);
     }
 
     void StartBatteryFuse(Vector3 pos, Vector3 dir)
@@ -240,7 +259,7 @@ public class RobotHealth : MonoBehaviour
         ArenaFX fx = ArenaFX.Instance;
         if (fx != null)
         {
-            fx.FireBurst(pos, 10);
+            fx.FireBurst(pos, 4);
             fx.SmokePuff(pos);
             fx.Arcs(pos, dir, 14);
         }
@@ -307,54 +326,39 @@ public class RobotHealth : MonoBehaviour
         if (fx != null)
         {
             fx.Explosion(pos);
-            fx.AttachLoop(transform, pos, true, 1.4f);
+            Destroy(fx.AttachLoop(transform, pos, true, 0.8f).gameObject, 2.5f);
         }
-        ArenaCamera.Shake(0.45f);
+        ArenaCamera.Shake(0.3f);
         if (visual != null) visual.Scorch(0.45f);
         // Blast waves hit every robot near the battery, including this one.
         const float radius = 3.8f;
-        RobotHealth[] all = FindObjectsByType<RobotHealth>(FindObjectsSortMode.None);
-        for (int i = 0; i < all.Length; i++)
+        for (int i = All.Count - 1; i >= 0; i--)
         {
-            RobotHealth other = all[i];
-            if (other == null || other.IsDead) continue;
+            RobotHealth other = All[i];
+            if (other.IsDead) continue;
             Vector3 delta = other.transform.position - pos;
             float d = delta.magnitude;
             if (d > radius) continue;
             float falloff = 1f - d / radius;
             Vector3 dir = d > 0.01f ? delta / d : Vector3.up;
-            // Direct hit on the exploding robot hurts it less than its neighbours take from the blast.
-            float dmg = (other == this ? 18f : 38f) * Mathf.Lerp(0.35f, 1f, falloff);
-            Rigidbody orb = other.GetComponent<Rigidbody>();
-            if (orb != null)
-            {
-                orb.AddForceAtPosition((dir + Vector3.up * 0.45f) * dmg * 6f, other.transform.position + Vector3.up * 0.2f, ForceMode.Impulse);
-            }
-            RocketBlast(other, dmg, pos, dir);
+            float dmg = (other == this ? 9f : 13f) * Mathf.Lerp(0.35f, 1f, falloff);
+            other.Body.AddForceAtPosition((dir + Vector3.up * 0.45f) * other.Body.mass * 2.2f * falloff, other.transform.position + Vector3.up * 0.2f, ForceMode.Impulse);
+            other.TakeDamage(dmg, pos, dir, HitKind.Blunt, null);
         }
-    }
-
-    void RocketBlast(RobotHealth victim, float amount, Vector3 pos, Vector3 dir)
-    {
-        victim.TakeDamage(amount, pos, dir, 3f, false);
     }
 
     void Update()
     {
         if (IsDead) return;
 
-        // Battery drains while the drive and weapon are used.
-        if (!BatteryLost && batteryHealth > 0f)
+        // Driving and the weapon use up about a third of the battery over a whole match. Only damage can flatten it.
+        if (!BatteryLost && batteryHealth > 25f)
         {
             RobotController ctrl = GetComponent<RobotController>();
-            if (ctrl != null)
+            if (ctrl != null && ctrl.inputEnabled)
             {
-                float drain = (Mathf.Abs(ctrl.throttle) + Mathf.Abs(ctrl.steer) > 0.05f ? 0.15f : 0f) + (ctrl.weaponHeld ? 0.25f : 0f);
-                if (drain > 0f)
-                {
-                    batteryHealth = Mathf.Max(0f, batteryHealth - drain * Time.deltaTime);
-                    if (batteryHealth <= 0f) OnBatteryDestroyed(transform.position, Vector3.up);
-                }
+                float use = (Mathf.Abs(ctrl.throttle) + Mathf.Abs(ctrl.steer) > 0.05f ? 0.4f : 0f) + (ctrl.weaponHeld ? 0.6f : 0f);
+                batteryHealth = Mathf.Max(25f, batteryHealth - use * 35f / MatchSettings.MatchSeconds * Time.deltaTime);
             }
         }
 
@@ -365,13 +369,12 @@ public class RobotHealth : MonoBehaviour
             batterySmokeTimer -= Time.deltaTime;
             if (batterySmokeTimer <= 0f)
             {
-                batterySmokeTimer = 0.12f;
+                batterySmokeTimer = 0.25f;
                 ArenaFX fx = ArenaFX.Instance;
                 if (fx != null)
                 {
                     fx.SmokePuff(fusePos);
                     fx.Arcs(fusePos, UnityEngine.Random.onUnitSphere, 8);
-                    fx.FireBurst(fusePos, 4);
                 }
             }
             if (fuseTimer <= 0f)
@@ -409,12 +412,11 @@ public class RobotHealth : MonoBehaviour
             engineSmokeTimer -= Time.deltaTime;
             if (engineSmokeTimer <= 0f)
             {
-                engineSmokeTimer = UnityEngine.Random.Range(0.12f, EngineRipped ? 0.3f : 0.5f);
+                engineSmokeTimer = UnityEngine.Random.Range(0.35f, EngineRipped ? 0.7f : 1.1f);
                 ArenaFX fx = ArenaFX.Instance;
                 if (fx != null)
                 {
                     fx.SmokePuff(ep);
-                    if (UnityEngine.Random.value < 0.2f) fx.FireBurst(ep, 3);
                 }
             }
         }
@@ -477,8 +479,6 @@ public class RobotHealth : MonoBehaviour
             {
                 burnAccum = 0f;
                 if (OnDamaged != null) OnDamaged(this, BurnPerSecond * 0.5f);
-                ArenaFX fx = ArenaFX.Instance;
-                if (fx != null) fx.Sparks(transform.position + transform.up * 0.3f + UnityEngine.Random.insideUnitSphere * 0.3f, Vector3.up, 0.6f);
             }
             if (currentHealth <= 0f)
             {
@@ -493,7 +493,7 @@ public class RobotHealth : MonoBehaviour
     {
         IsBurning = false;
         burnTimeLeft = 0f;
-        BurnPerSecond = 1.6f;
+        BurnPerSecond = 0.7f;
         if (fireFx != null)
         {
             fireFx.Stop(true, ParticleSystemStopBehavior.StopEmitting);
@@ -525,11 +525,11 @@ public class RobotHealth : MonoBehaviour
         if (fx != null)
         {
             fx.Explosion(transform.position + Vector3.up * 0.3f);
-            fx.AttachLoop(transform, transform.position + transform.up * 0.4f, true, 1.6f);
-            fx.AttachLoop(transform, transform.position + transform.up * 0.4f, false, 1.8f);
+            Destroy(fx.AttachLoop(transform, transform.position + transform.up * 0.3f, true, 0.8f).gameObject, 4f);
+            Destroy(fx.AttachLoop(transform, transform.position + transform.up * 0.3f, false, 1.1f).gameObject, 12f);
         }
 
-        ArenaCamera.Shake(0.5f);
+        ArenaCamera.Shake(0.35f);
         // Tear the remaining panels and parts loose on death.
         if (visual != null)
         {

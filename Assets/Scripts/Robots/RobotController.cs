@@ -14,17 +14,21 @@ public class RobotController : MonoBehaviour
     public bool wallEscapeAssist;
 
     [HideInInspector] public RobotConfig config;
-    [HideInInspector] public RobotHealth opponent;
 
     public const int WallLayer = 8;
     public const int WeaponLayer = 9;
+    public const int RobotLayer = 10;
+    public const int DebrisLayer = 11;
+    /// <summary>Floor, walls, posts and other solid arena structure.</summary>
+    public const int SolidMask = (1 << 0) | (1 << WallLayer);
+    const int HitMask = SolidMask | (1 << RobotLayer);
 
     // Tyre and motor model.
     const float TyreGrip = 1.0f;          // peak friction, rubber on steel plate
     const float TyreSlideGrip = 0.78f;    // friction once the tyre is sliding fast
     const float SlipStiffness = 700f;     // N per m/s of slip
     const float WheelInertia = 0.9f;      // wheel plus geared motor rotor, kg m^2
-    const float GyroScale = 0.35f;        // share of the real gyroscopic torque passed to the chassis
+    const float GyroScale = 0.15f;        // share of the real gyroscopic torque passed to the chassis
     const float RestCompression = 0.008f; // tyre squash under static load, m
 
     class Wheel
@@ -36,19 +40,37 @@ public class RobotController : MonoBehaviour
         public ArenaFX.SkidState skid = new ArenaFX.SkidState();
     }
 
-    /// <summary>Weapons collide with arena walls only. Hits on robots are handled by the energy model below.</summary>
+    /// <summary>Every robot controller in the arena.</summary>
+    public static readonly List<RobotController> All = new List<RobotController>();
+    void OnEnable() { All.Add(this); }
+    void OnDisable() { All.Remove(this); }
+
+    /// <summary>Weapons are stopped by the floor, walls, posts and other robots. Loose parts never jam a robot.</summary>
     public static void ConfigureWeaponLayers()
     {
-        for (int i = 0; i < 32; i++)
-        {
-            if (i != WallLayer) Physics.IgnoreLayerCollision(WeaponLayer, i, true);
-        }
+        for (int i = 0; i < 32; i++) Physics.IgnoreLayerCollision(WeaponLayer, i, i == WeaponLayer || i == DebrisLayer);
+        Physics.IgnoreLayerCollision(RobotLayer, DebrisLayer, true);
+    }
+
+    static void SetLayer(Transform t, int layer)
+    {
+        if (t.name == "Weapon") return;
+        t.gameObject.layer = layer;
+        foreach (Transform c in t) SetLayer(c, layer);
     }
 
     public Rigidbody body { get; private set; }
     public float WeaponSpeedDeg { get; private set; }
     public bool WeaponHot { get; private set; }
     public int GroundedWheels { get; private set; }
+    /// <summary>Turning speed in degrees per second. Kept in a range that every driver can handle.</summary>
+    public float TurnRate { get { return Mathf.Lerp(135f, 185f, Mathf.InverseLerp(70f, 220f, config.turnSpeed)); } }
+    /// <summary>The robot is on its back or side and cannot drive away.</summary>
+    public bool NeedsRighting { get; private set; }
+    /// <summary>Arms and vertical discs can push the robot back over. Bars and drums run upside down instead.</summary>
+    public bool CanSelfRight { get { return config.weaponType != WeaponType.HorizontalBar && config.weaponType != WeaponType.Drum; } }
+    /// <summary>The crusher has its beak in another robot.</summary>
+    public bool Gripping { get { return gripped != null; } }
 
     private Rigidbody weaponBody;
     private HingeJoint weaponJoint;
@@ -64,11 +86,16 @@ public class RobotController : MonoBehaviour
     private float motorHeat;
     private float dustTimer;
     private float engineSmokeTimer;
-    private float nextWeaponSpark;
+    private float nextWallHit;
+    private float jammed;
+    private IHittable gripped;
+    private Vector3 gripLocal;
+    private float gripTime, gripTick, gripRest;
+    private float rightEffort, rightTime, rightRest;
+    private float weaponHalfWidth;
     private float nextRamTime;
     private float nextScrapeTime;
-    private float strandedTime;
-    private static readonly Collider[] overlapBuffer = new Collider[24];
+    private static readonly Collider[] overlapBuffer = new Collider[48];
     private static readonly RaycastHit[] rayBuffer = new RaycastHit[8];
 
     /// <summary>Distance to the nearest arena wall and the direction that points back into the arena.</summary>
@@ -99,6 +126,7 @@ public class RobotController : MonoBehaviour
     void Awake()
     {
         ConfigureWeaponLayers();
+        SetLayer(transform, RobotLayer);
         config = GetComponent<RobotConfig>();
         body = GetComponent<Rigidbody>();
         health = GetComponent<RobotHealth>();
@@ -119,6 +147,7 @@ public class RobotController : MonoBehaviour
             weaponBody.maxAngularVelocity = 150f; // not stored in the prefab
             weaponBody.solverIterations = 14;
             weaponBody.solverVelocityIterations = 4;
+            MakeWeaponSolid(w);
             if (config.IsSpinnerType())
             {
                 // Spinning weapons are balanced about their shaft.
@@ -136,10 +165,73 @@ public class RobotController : MonoBehaviour
         startRot = transform.rotation;
     }
 
+    /// <summary>A spinning weapon is as solid as the space it sweeps, so it gets a smooth disc collider: it rubs along what it
+    /// touches instead of catching its corners. The energy model below handles the actual blow.</summary>
+    void MakeWeaponSolid(Transform w)
+    {
+        PhysicsMaterial slick = new PhysicsMaterial("WeaponSlick") { dynamicFriction = 0.02f, staticFriction = 0.02f, bounciness = 0f, frictionCombine = PhysicsMaterialCombine.Minimum, bounceCombine = PhysicsMaterialCombine.Minimum };
+        BoxCollider box = w.GetComponentInChildren<BoxCollider>();
+        if (box == null) return;
+        box.sharedMaterial = slick;
+        if (!config.IsSpinnerType())
+        {
+            weaponHalfWidth = 0.1f;
+            weaponBody.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic; // a fast hammer must not skip through a wall
+            // The crusher's beak goes into the other robot, so only the arena stops it.
+            if (config.weaponType == WeaponType.Crusher) box.excludeLayers = 1 << RobotLayer;
+            if (config.weaponType == WeaponType.Flipper)
+            {
+                // Rests just clear of the floor and never swings down through it.
+                JointLimits l = weaponJoint.limits;
+                l.max = 0f;
+                weaponJoint.limits = l;
+                box.size = new Vector3(box.size.x, 0.02f, box.size.z * 0.9f);
+                box.center += new Vector3(0f, 0.006f, -0.03f);
+            }
+            return;
+        }
+        bool flat = config.weaponType == WeaponType.HorizontalBar;
+        weaponHalfWidth = (flat ? box.size.y : box.size.x) * 0.5f;
+        const int n = 28;
+        // Low discs and drums clear the floor by two centimetres; leave room for the nose dipping on its tyres.
+        float sweep = config.weaponRadius * (flat ? 1f : 0.96f);
+        Vector3[] v = new Vector3[n * 2];
+        int[] t = new int[n * 6 + (n - 2) * 6];
+        for (int i = 0; i < n; i++)
+        {
+            float a = i * Mathf.PI * 2f / n, x = Mathf.Cos(a) * sweep, y = Mathf.Sin(a) * sweep;
+            v[i] = flat ? new Vector3(x, weaponHalfWidth, y) : new Vector3(weaponHalfWidth, x, y);
+            v[i + n] = flat ? new Vector3(x, -weaponHalfWidth, y) : new Vector3(-weaponHalfWidth, x, y);
+        }
+        int k = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            t[k++] = i; t[k++] = j; t[k++] = i + n; t[k++] = j; t[k++] = j + n; t[k++] = i + n;
+        }
+        for (int i = 1; i < n - 1; i++)
+        {
+            t[k++] = 0; t[k++] = i; t[k++] = i + 1; t[k++] = n; t[k++] = n + i + 1; t[k++] = n + i;
+        }
+        GameObject go = box.gameObject;
+        MeshCollider mc = go.AddComponent<MeshCollider>();
+        sweepMesh = new Mesh { name = "WeaponSweep", vertices = v, triangles = t };
+        mc.sharedMesh = sweepMesh;
+        mc.convex = true;
+        mc.sharedMaterial = slick;
+        box.enabled = false;
+    }
+
+    private Mesh sweepMesh;
+    void OnDestroy() { if (sweepMesh != null) Destroy(sweepMesh); }
+
     void FixedUpdate()
     {
         float dt = Time.fixedDeltaTime;
         bool dead = health != null && health.IsDead;
+        // Blows that land together must not throw a robot out of the arena.
+        Vector3 vel = body.linearVelocity;
+        if (vel.y > 6.2f) body.linearVelocity = new Vector3(vel.x, 6.2f, vel.z);
         UpdateDriving(dt, dead);
         if (dead)
         {
@@ -182,7 +274,7 @@ public class RobotController : MonoBehaviour
         float r = Mathf.Max(0.1f, config.wheelRadius);
         float topOmega = config.driveSpeed / r;
         float speedScale = Mathf.Lerp(0.55f, 1f, power) * engine;
-        float turnSurface = config.turnSpeed * Mathf.Deg2Rad * config.bodyWidth * 0.9f; // m/s of tyre speed for the turn
+        float turnSurface = TurnRate * Mathf.Deg2Rad * config.bodyWidth * 0.9f; // m/s of tyre speed for the turn
         float stall = config.driveAccel * body.mass * 0.27f * r * power * engine * heat;
 
         float quarter = body.mass * 0.25f;
@@ -249,6 +341,20 @@ public class RobotController : MonoBehaviour
             w.t.Rotate(Vector3.right, w.omega * Mathf.Rad2Deg * dt, Space.Self);
         }
 
+        // Skid steering scrubs the tyres sideways, which used to leave long and nose-heavy robots unable to turn.
+        // A yaw-rate controller (like the gyro in a real radio control kit) makes them all answer the stick alike.
+        if (active && GroundedWheels >= 2)
+        {
+            Vector3 up = inverted ? -transform.up : transform.up;
+            float speedShare = Mathf.Clamp01(body.linearVelocity.magnitude / config.driveSpeed);
+            float want = st * TurnRate * Mathf.Deg2Rad * Mathf.Lerp(1f, 0.75f, speedShare) * Mathf.Lerp(0.6f, 1f, power) * Mathf.Lerp(0.6f, 1f, engine);
+            float yaw = Vector3.Dot(body.angularVelocity, up);
+            float arm = weaponBody != null ? transform.InverseTransformPoint(weaponBody.worldCenterOfMass).z : 0f;
+            float inertia = body.inertiaTensor.y + (weaponBody != null ? weaponBody.mass * arm * arm : 0f);
+            float limit = (inertia * 16f + body.mass * 4.5f) * power * GroundedWheels / Mathf.Max(1, n);
+            body.AddTorque(up * Mathf.Clamp((want - yaw) * inertia * (Mathf.Abs(st) > 0.05f ? 22f : 9f), -limit, limit), ForceMode.Force);
+        }
+
         // Motors heat up when they push hard without turning.
         bool straining = active && n > 0 && Mathf.Abs(throttle) > 0.3f && strain / n > 0.45f;
         motorHeat = Mathf.Clamp01(motorHeat + (straining ? 0.22f : -0.18f) * dt);
@@ -289,7 +395,7 @@ public class RobotController : MonoBehaviour
     bool GroundRay(Vector3 origin, Vector3 dir, float length, out RaycastHit best)
     {
         best = default(RaycastHit);
-        int count = Physics.RaycastNonAlloc(origin, dir, rayBuffer, length, ~(1 << WeaponLayer), QueryTriggerInteraction.Ignore);
+        int count = Physics.RaycastNonAlloc(origin, dir, rayBuffer, length, HitMask, QueryTriggerInteraction.Ignore);
         float d = float.MaxValue;
         for (int i = 0; i < count; i++)
         {
@@ -310,38 +416,44 @@ public class RobotController : MonoBehaviour
         body.AddTorque(Vector3.ClampMagnitude(torque, body.mass * 4f), ForceMode.Force);
     }
 
-    /// <summary>Self-righting arm: a robot stuck on its back or side for a while flicks itself over.</summary>
+    /// <summary>Self-righting works like the real thing: the driver fires the weapon, which levers the robot over on its edge.
+    /// A robot on its side can also be rocked with the steering. Nothing happens on its own.</summary>
     void UpdateSelfRighting(float dt)
     {
         float up = transform.up.y;
-        bool upset = up < 0.45f && inputEnabled && !powerCut;
-        bool still = body.linearVelocity.magnitude < 2.5f && body.angularVelocity.magnitude < 3f;
-        if (!upset) { strandedTime = 0f; return; }
-        if (!still) return;
-        strandedTime += dt;
-        if (strandedTime < 1.6f) return;
-        strandedTime = 0f;
-        float lift = Mathf.Lerp(3.4f, 2.6f, Mathf.InverseLerp(-1f, 0.45f, up));
-        float airTime = 2f * lift / 9.81f;
+        bool drives = GroundedWheels >= 2 && Mathf.Abs(up) > 0.5f;
+        if (up > 0.55f || body.linearVelocity.magnitude > 4f)
+        {
+            NeedsRighting = false;
+            rightEffort = rightTime = 0f;
+            return;
+        }
+        NeedsRighting = !drives;
+        if (rightRest > 0f) { rightRest -= dt; rightEffort = 0f; return; }
+        bool onSide = up > -0.55f;
+        bool rocking = onSide && (Mathf.Abs(steer) > 0.3f || Mathf.Abs(throttle) > 0.3f);
+        bool levering = CanSelfRight && weaponHeld;
+        if (!inputEnabled || powerCut || !(rocking || levering)) { rightEffort = 0f; return; }
+
+        // The gas or hydraulic pressure builds up, and it runs out if the robot does not go over.
+        rightEffort = Mathf.MoveTowards(rightEffort, 1f, dt / 0.45f);
+        rightTime += dt;
+        if (rightTime > 2.6f) { rightTime = 0f; rightRest = 1.2f; return; }
+
         Vector3 fwd = transform.forward;
-        float roll = Vector3.SignedAngle(transform.up, Vector3.up, fwd) * Mathf.Deg2Rad;
         Vector3 axis = fwd;
-        if (Mathf.Abs(fwd.y) > 0.8f)
+        float side = Mathf.Sign(Vector3.SignedAngle(transform.up, Vector3.up, fwd));
+        float lever = config.bodyWidth * 0.5f + 0.25f;
+        if (Mathf.Abs(fwd.y) > 0.7f)
         {
-            // Standing on its nose or tail: tip back onto the wheels instead.
-            axis = Vector3.Cross(transform.up, Vector3.up).normalized;
-            roll = Vector3.Angle(transform.up, Vector3.up) * Mathf.Deg2Rad;
+            axis = Vector3.Cross(transform.up, Vector3.up).normalized; // standing on its nose or tail
+            side = 1f;
+            lever = config.bodyLength * 0.5f + 0.2f;
         }
-        body.linearVelocity += Vector3.up * lift;
-        body.angularVelocity = axis * (roll / airTime * 1.1f);
-        // The weapon has to move with the chassis, or its weight drags the nose back down.
-        if (weaponBody != null)
-        {
-            weaponBody.linearVelocity = body.GetPointVelocity(weaponBody.worldCenterOfMass);
-            weaponBody.angularVelocity = body.angularVelocity;
-        }
-        ArenaFX fx = ArenaFX.Instance;
-        if (fx != null) fx.Dust(transform.position, transform.right, 1f);
+        float mass = body.mass + (weaponBody != null ? weaponBody.mass : 0f);
+        float rate = Vector3.Dot(body.angularVelocity, axis) * side;
+        float torque = Mathf.Clamp01((2.6f - rate) / 1.2f) * mass * 9.81f * lever * 1.55f * rightEffort * Mathf.Lerp(0.8f, 1f, health != null ? health.PowerFactor : 1f);
+        body.AddTorque(axis * side * torque, ForceMode.Force);
     }
 
     /// <summary>Ramming: a fast collision between robots hurts them both. A fast hit into a wall or the floor hurts the robot.</summary>
@@ -365,16 +477,16 @@ public class RobotController : MonoBehaviour
             float theirMass = orb != null ? orb.mass : body.mass;
             // Impact energy in kJ, shared between the two robots.
             float energy = 0.5f * body.mass * theirMass / (body.mass + theirMass) * rel * rel / 1000f;
-            float dmg = Mathf.Min(1.5f + energy * 9f, 18f) * Mathf.Clamp(body.mass / (body.mass + theirMass) * 2f, 0.6f, 1.4f);
-            other.TakeDamage(dmg, cp.point, hitDir, 0f, false, false);
-            ArenaCamera.Shake(rel * 0.02f);
+            float dmg = Mathf.Min(energy * 2.2f, 5f) * Mathf.Clamp(body.mass / (body.mass + theirMass) * 2f, 0.6f, 1.4f);
+            other.TakeDamage(dmg, cp.point, hitDir, HitKind.Blunt, health);
+            ArenaCamera.Shake(rel * 0.012f);
         }
         else if (other == null && collision.rigidbody == null && rel > 4f)
         {
             nextRamTime = Time.time + 0.4f;
             float energy = 0.5f * body.mass * rel * rel / 1000f;
-            health.TakeDamage(Mathf.Min(energy * 4.5f, 14f), cp.point, cp.normal, 0f, false, false);
-            ArenaCamera.Shake(rel * 0.02f);
+            health.TakeDamage(Mathf.Min(energy * 1.2f, 4.5f), cp.point, cp.normal, HitKind.Blunt, null);
+            ArenaCamera.Shake(rel * 0.012f);
         }
     }
 
@@ -386,23 +498,115 @@ public class RobotController : MonoBehaviour
         if (cp.thisCollider is MeshCollider) return; // tyre
         Vector3 v = Vector3.ProjectOnPlane(body.GetPointVelocity(cp.point), cp.normal);
         if (v.magnitude < 1.6f) return;
-        nextScrapeTime = Time.time + 0.06f;
+        nextScrapeTime = Time.time + 0.16f;
         ArenaFX fx = ArenaFX.Instance;
         if (fx != null) fx.Scrape(cp.point, (-v.normalized + cp.normal * 0.4f).normalized, Mathf.Clamp01(v.magnitude / 6f));
     }
 
-    /// <summary>Sparks fly where a spinning weapon grinds on an arena wall.</summary>
-    void CheckWeaponWall()
+    /// <summary>Finds where a collider meets the space swept by the spinning weapon.</summary>
+    bool TouchesSweep(Collider col, Vector3 hub, Vector3 axis, float reach, out Vector3 point)
     {
-        Vector3 pos = weaponBody.worldCenterOfMass;
-        int count = Physics.OverlapSphereNonAlloc(pos, config.weaponRadius + 0.04f, overlapBuffer, 1 << WallLayer, QueryTriggerInteraction.Ignore);
-        if (count <= 0) return;
-        nextWeaponSpark = Time.time + 0.06f;
-        Vector3 p = overlapBuffer[0].ClosestPoint(pos);
-        Vector3 vel = Vector3.Cross(weaponBody.angularVelocity, p - pos);
-        ArenaFX fx = ArenaFX.Instance;
-        if (fx != null) fx.Sparks(p, (vel.normalized + (pos - p).normalized * 0.4f).normalized, 1.2f);
+        point = hub;
+        MeshCollider mc = col as MeshCollider;
+        if (mc != null && !mc.convex) return false;
+        Vector3 p = col.ClosestPoint(hub);
+        // Look again from inside the weapon's own slice, so wide targets are not missed.
+        Vector3 d = p - hub;
+        float along = Vector3.Dot(d, axis);
+        p = col.ClosestPoint(hub + (d - axis * along) + axis * Mathf.Clamp(along, -weaponHalfWidth, weaponHalfWidth));
+        d = p - hub;
+        along = Vector3.Dot(d, axis);
+        if (Mathf.Abs(along) > weaponHalfWidth + 0.025f || (d - axis * along).magnitude > reach) return false;
+        point = p;
+        return true;
     }
+
+    /// <summary>Everything a spinning weapon touches takes energy out of it: a blow first, then it grinds down and jams.</summary>
+    void CheckSpinner(float dt)
+    {
+        jammed = Mathf.Max(0f, jammed - dt);
+        Vector3 hub = weaponBody.position;
+        Vector3 axis = weaponBody.transform.TransformDirection(weaponJoint.axis).normalized;
+        float omega = Vector3.Dot(weaponBody.angularVelocity - body.angularVelocity, axis);
+        if (Mathf.Abs(omega) < 1f) return;
+        float reach = config.weaponRadius;
+        int count = Physics.OverlapSphereNonAlloc(hub, Mathf.Max(reach, weaponHalfWidth) + 0.06f, overlapBuffer, HitMask, QueryTriggerInteraction.Ignore);
+        IHittable target = null;
+        Vector3 at = Vector3.zero, solidAt = Vector3.zero;
+        float best = float.MaxValue;
+        bool solid = false;
+        for (int i = 0; i < count; i++)
+        {
+            Collider col = overlapBuffer[i];
+            if (col.attachedRigidbody == body) continue;
+            IHittable h = col.GetComponentInParent<IHittable>();
+            Vector3 p;
+            if (!TouchesSweep(col, hub, axis, h != null ? reach + 0.05f : (config.weaponType == WeaponType.HorizontalBar ? reach + 0.015f : reach * 0.96f + 0.004f), out p)) continue;
+            if (h == null) { solid = true; solidAt = p; continue; }
+            float dist = (p - hub).sqrMagnitude;
+            if (dist < best) { best = dist; target = h; at = p; }
+        }
+        if (target == null && !solid) return;
+
+        // Metal pressed against metal brakes the weapon until it all but stops.
+        jammed = 0.12f;
+        float keep = Mathf.Exp(-5f * dt);
+        if (target != null)
+        {
+            if (WeaponHot && Time.time >= nextHitTime) keep *= SpinnerBlow(target, at, hub, axis, omega);
+        }
+        else if (WeaponHot && Time.time >= nextWallHit)
+        {
+            nextWallHit = Time.time + 0.3f;
+            Vector3 radial = Vector3.ProjectOnPlane(solidAt - hub, axis).normalized;
+            float ratio = SpinRatio(omega);
+            body.AddForceAtPosition(-radial * Mathf.Min(body.mass, 150f) * 1.6f * ratio, hub, ForceMode.Impulse);
+            keep *= 0.55f;
+            ArenaFX fx = ArenaFX.Instance;
+            if (fx != null) fx.Sparks(solidAt, (Vector3.Cross(axis * omega, radial).normalized - radial * 0.4f).normalized, 0.3f + ratio * 0.7f);
+            ArenaCamera.Shake(0.08f * ratio);
+        }
+        weaponBody.angularVelocity = body.angularVelocity + axis * (omega * keep);
+    }
+
+    float SpinRatio(float omega) { return Mathf.Clamp(Mathf.Abs(omega) * Mathf.Rad2Deg / Mathf.Max(1f, config.weaponSpinSpeed), 0f, 1.1f); }
+
+    /// <summary>One tooth strike. How deep the tooth bites depends on the closing speed, and the damage is the share of the
+    /// weapon's stored energy that goes into the target. Returns the share of the spin speed that is left.</summary>
+    float SpinnerBlow(IHittable target, Vector3 at, Vector3 hub, Vector3 axis, float omega)
+    {
+        nextHitTime = Time.time + 0.22f;
+        Vector3 radial = Vector3.ProjectOnPlane(at - hub, axis);
+        radial = radial.sqrMagnitude > 1e-4f ? radial.normalized : transform.forward;
+        Rigidbody vb = target.Body;
+        float reach = config.weaponRadius;
+        Vector3 tip = Vector3.Cross(axis * omega, radial * reach);
+
+        // Two teeth: the target moves in by closing speed x half a turn before the next one arrives.
+        float closing = Mathf.Max(0f, Vector3.Dot(body.GetPointVelocity(hub) - vb.GetPointVelocity(at), radial));
+        float bite = closing * Mathf.PI / Mathf.Max(5f, Mathf.Abs(omega));
+        float share = Mathf.Lerp(0.3f, 0.92f, Mathf.Clamp01(bite / 0.12f)) * Random.Range(0.85f, 1f);
+        float ratio = SpinRatio(omega);
+
+        float inertia = Mathf.Max(0.2f, config.weaponInertia);
+        float effective = inertia / (reach * reach);
+        float impulse = Mathf.Min(1.15f * tip.magnitude / (1f / effective + 1f / vb.mass), 720f) * Mathf.Sqrt(share);
+        Vector3 dir = (tip.normalized + radial * 0.35f + Vector3.up * 0.12f).normalized;
+        if (!vb.isKinematic) vb.AddForceAtPosition(dir * impulse, at, ForceMode.Impulse);
+        // The attacker takes the kick through its weapon shaft.
+        body.AddForceAtPosition(-dir * impulse * 0.5f, hub, ForceMode.Impulse);
+
+        target.TakeDamage(config.weaponDamage * SpinnerDamage * ratio * ratio * share, at, dir, HitKind.Cut, health);
+        ArenaCamera.Shake((0.04f + 0.18f * ratio) * share);
+        // Never keeps more than a third of its speed after biting properly, so it has to spin up again.
+        return Mathf.Lerp(0.75f, 0.2f, Mathf.InverseLerp(0.3f, 0.92f, share));
+    }
+
+    // Share of the weapon rating (see RobotFactory) that a perfect hit takes off the target's health.
+    const float SpinnerDamage = 0.5f;
+    const float HammerDamage = 0.27f;
+    const float FlipperDamage = 0.32f;
+    const float CrusherDamage = 0.065f;
 
     void UpdateWeapon(float dt)
     {
@@ -422,8 +626,7 @@ public class RobotController : MonoBehaviour
         if (config.IsSpinnerType())
         {
             weaponJoint.useMotor = true;
-            motor.freeSpin = !held;
-            if (held)
+            if (held && jammed <= 0f)
             {
                 // Motor torque drops towards top speed, so the last few thousand rpm take longest.
                 float ratio = Mathf.Clamp01(WeaponSpeedDeg / Mathf.Max(1f, config.weaponSpinSpeed));
@@ -438,18 +641,26 @@ public class RobotController : MonoBehaviour
             }
             weaponJoint.motor = motor;
             WeaponHot = WeaponSpeedDeg > Mathf.Max(150f, Mathf.Abs(config.weaponSpinSpeed) * 0.22f);
-            if (WeaponHot && Time.time >= nextWeaponSpark) CheckWeaponWall();
             return;
         }
 
         // Pulse weapon: hammer, crusher or flipper. Repeats while the button is held.
-        if (held && pulsePhase == 0)
+        if (gripRest > 0f) gripRest -= dt;
+        if (held && pulsePhase == 0 && gripRest <= 0f)
         {
             pulsePhase = 1;
             strikeLanded = false;
             pulseTimer = Mathf.Max(0.05f, config.attackTime);
         }
-        if (pulsePhase == 1)
+        if (pulsePhase == 1 && gripped != null)
+        {
+            // Beak in the other robot: keep squeezing for as long as the button is held.
+            WeaponHot = true;
+            motor.targetVelocity = 9f;
+            motor.force = config.weaponTorque * Mathf.Max(0.3f, power);
+            if (!UpdateGrip(dt, held, power)) { pulsePhase = 2; pulseTimer = Mathf.Max(0.05f, config.returnTime); }
+        }
+        else if (pulsePhase == 1)
         {
             pulseTimer -= dt;
             motor.targetVelocity = config.weaponSpinSpeed * Mathf.Lerp(0.55f, 1f, power);
@@ -482,98 +693,46 @@ public class RobotController : MonoBehaviour
 
     void CheckWeaponHit(float dt)
     {
-        if (!WeaponHot || weaponBody == null || opponent == null || opponent.IsDead) return;
-        if (config.IsSpinnerType()) CheckSpinnerHit();
-        else CheckPulseHit(dt);
+        if (weaponBody == null) return;
+        if (config.IsSpinnerType()) CheckSpinner(dt);
+        else if (WeaponHot && !strikeLanded) CheckPulseHit();
     }
 
-    void CheckSpinnerHit()
+    void CheckPulseHit()
     {
-        if (Time.time < nextHitTime) return;
-        Vector3 hub = weaponBody.position;
-        Vector3 axis = weaponBody.transform.TransformDirection(weaponJoint.axis).normalized;
-        float reach = config.weaponRadius;
-        float halfWidth = config.weaponType == WeaponType.Drum ? config.bodyWidth * 0.5f : 0.09f;
-        int count = Physics.OverlapSphereNonAlloc(hub, Mathf.Max(reach, halfWidth) + 0.05f, overlapBuffer, ~(1 << WeaponLayer), QueryTriggerInteraction.Ignore);
-        Vector3 bestPoint = Vector3.zero;
+        Vector3 hitPos = weaponBody.transform.TransformPoint(config.weaponReach);
+        int count = Physics.OverlapSphereNonAlloc(hitPos, config.weaponType == WeaponType.Flipper ? config.weaponRadius : config.weaponRadius * 0.7f, overlapBuffer, HitMask, QueryTriggerInteraction.Ignore);
+        IHittable target = null;
+        Vector3 point = hitPos;
         float best = float.MaxValue;
         for (int i = 0; i < count; i++)
         {
             Collider col = overlapBuffer[i];
-            if (col.GetComponentInParent<RobotHealth>() != opponent) continue;
-            Vector3 p = col.ClosestPoint(hub);
-            Vector3 d = p - hub;
-            float along = Vector3.Dot(d, axis);
-            float radial = (d - axis * along).magnitude;
-            if (Mathf.Abs(along) > halfWidth || radial > reach + 0.03f) continue;
-            if (radial < best) { best = radial; bestPoint = p; }
+            if (col.attachedRigidbody == body) continue;
+            IHittable h = col.GetComponentInParent<IHittable>();
+            if (h == null || h.IsDead) continue;
+            Vector3 p = col.ClosestPoint(hitPos);
+            float d = (p - hitPos).sqrMagnitude;
+            if (d < best) { best = d; target = h; point = p; }
         }
-        if (best == float.MaxValue) return;
-        nextHitTime = Time.time + 0.14f;
-
-        // The tooth strikes at the tip of the weapon.
-        Vector3 radialDir = Vector3.ProjectOnPlane(bestPoint - hub, axis);
-        radialDir = radialDir.sqrMagnitude > 1e-4f ? radialDir.normalized : transform.forward;
-        float omega = Vector3.Dot(weaponBody.angularVelocity - body.angularVelocity, axis);
-        Vector3 tip = Vector3.Cross(axis * omega, radialDir * reach);
-        float tipSpeed = tip.magnitude;
-        Rigidbody vb = opponent.GetComponent<Rigidbody>();
-        float inertia = Mathf.Max(0.2f, config.weaponInertia);
-        float effective = inertia / (reach * reach);
-        // Impulse of a partly elastic impact between the weapon's rim mass and the victim.
-        float impulse = Mathf.Min(1.15f * tipSpeed / (1f / effective + 1f / vb.mass), 800f);
-        float ratio = Mathf.Clamp(Mathf.Abs(omega) * Mathf.Rad2Deg / Mathf.Max(1f, config.weaponSpinSpeed), 0f, 1.1f);
-
-        Vector3 dir = (tip.normalized + radialDir * 0.35f + Vector3.up * 0.12f).normalized;
-        vb.AddForceAtPosition(dir * impulse, bestPoint, ForceMode.Impulse);
-        // The attacker takes the kick through its weapon shaft.
-        body.AddForceAtPosition(-dir * impulse * 0.55f, hub, ForceMode.Impulse);
-        float left = Mathf.Max(Mathf.Abs(omega) * 0.25f, Mathf.Abs(omega) - impulse * reach / inertia);
-        weaponBody.angularVelocity = body.angularVelocity + axis * (Mathf.Sign(omega) * left);
-
-        float damage = config.weaponDamage * 1.3f * ratio * ratio;
-        opponent.TakeDamage(Mathf.Max(1f, damage), bestPoint, dir, 0f, false, false);
-        ArenaFX fx = ArenaFX.Instance;
-        if (fx != null) fx.Sparks(bestPoint, tip.normalized, 1f + 2.2f * ratio);
-        ArenaCamera.Shake(0.06f + 0.22f * ratio);
-    }
-
-    void CheckPulseHit(float dt)
-    {
-        Vector3 hitPos = weaponBody.transform.TransformPoint(config.weaponReach);
-        int count = Physics.OverlapSphereNonAlloc(hitPos, config.weaponRadius, overlapBuffer, ~(1 << WeaponLayer), QueryTriggerInteraction.Ignore);
-        Collider found = null;
-        for (int i = 0; i < count && found == null; i++)
-        {
-            if (overlapBuffer[i].GetComponentInParent<RobotHealth>() == opponent) found = overlapBuffer[i];
-        }
-        if (found == null) return;
-        Vector3 point = found.ClosestPoint(hitPos);
-        Rigidbody vb = opponent.GetComponent<Rigidbody>();
-
-        if (config.weaponType == WeaponType.Crusher)
-        {
-            // While the jaw is closed the two robots are locked together.
-            Vector3 dv = body.GetPointVelocity(point) - vb.GetPointVelocity(point);
-            Vector3 f = Vector3.ClampMagnitude(dv * vb.mass * 8f, 1800f);
-            vb.AddForceAtPosition(f, point, ForceMode.Force);
-            body.AddForceAtPosition(-f, point, ForceMode.Force);
-        }
-        if (strikeLanded) return;
+        if (target == null) return;
+        Rigidbody vb = target.Body;
         float power = health != null ? health.PowerFactor : 1f;
+        Vector3 fwd = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
         switch (config.weaponType)
         {
             case WeaponType.Flipper:
             {
+                if (transform.up.y < 0.3f) return; // levering itself over
                 strikeLanded = true;
                 // Gas ram throws from the near edge, so the victim rises and rolls over.
-                Vector3 fwd = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
                 Vector3 j = (Vector3.up * 4.7f + fwd * 1.5f) * (Mathf.Min(vb.mass, 170f) * Mathf.Lerp(0.6f, 1f, power));
-                Vector3 at = Vector3.Lerp(vb.worldCenterOfMass, point, 0.45f);
-                vb.AddForceAtPosition(j, at, ForceMode.Impulse);
+                if (!vb.isKinematic) vb.AddForceAtPosition(j, Vector3.Lerp(vb.worldCenterOfMass, point, 0.45f), ForceMode.Impulse);
                 body.AddForceAtPosition(-j * 0.3f, weaponBody.position, ForceMode.Impulse);
-                opponent.TakeDamage(config.weaponDamage * 0.8f, point, Vector3.up, 0f, false, false);
-                ArenaCamera.Shake(0.14f);
+                // The plate itself does little harm; the landing does the rest (see OnCollisionEnter).
+                target.TakeDamage(config.weaponDamage * FlipperDamage * power, point, Vector3.up, HitKind.Blunt, health);
+                gripRest = config.attackTime + config.returnTime + 1f; // the gas buffer refills
+                ArenaCamera.Shake(0.12f);
                 break;
             }
             case WeaponType.Hammer:
@@ -581,25 +740,72 @@ public class RobotController : MonoBehaviour
                 Vector3 tip = weaponBody.GetPointVelocity(hitPos) - body.GetPointVelocity(hitPos);
                 if (tip.magnitude < 3f) return; // still winding up
                 strikeLanded = true;
-                float ratio = Mathf.Clamp(tip.magnitude / Mathf.Max(1f, config.weaponSpinSpeed * Mathf.Deg2Rad * 0.92f), 0.3f, 1.1f);
-                vb.AddForceAtPosition(tip * weaponBody.mass * 1.4f, point, ForceMode.Impulse);
-                opponent.TakeDamage(config.weaponDamage * 0.92f * ratio, point, tip.normalized, 0f, false, false);
-                ArenaCamera.Shake(0.2f * ratio);
+                float ratio = Mathf.Clamp(tip.magnitude / Mathf.Max(1f, config.weaponSpinSpeed * Mathf.Deg2Rad * 0.92f), 0.2f, 1.1f);
+                // The head drives the target down and shoves it away; the target bounces off the floor.
+                Vector3 push = fwd * 3.4f + Vector3.up * 1.5f + Vector3.Project(tip, Vector3.up) * 0.05f;
+                if (!vb.isKinematic) vb.AddForceAtPosition(push * Mathf.Min(vb.mass, 170f) * ratio, Vector3.Lerp(vb.worldCenterOfMass, point, 0.35f), ForceMode.Impulse);
+                body.AddForce(-fwd * body.mass * 0.7f * ratio, ForceMode.Impulse);
+                // Kinetic energy grows with the square of the speed. The pointed head punches through the plate.
+                target.TakeDamage(config.weaponDamage * HammerDamage * ratio * ratio, point, tip.normalized, HitKind.Stab, health);
+                // The arm bounces back off the hull.
+                weaponBody.angularVelocity = body.angularVelocity - (weaponBody.angularVelocity - body.angularVelocity) * 0.3f;
+                pulsePhase = 2;
+                pulseTimer = Mathf.Max(0.05f, config.returnTime);
+                gripRest = pulseTimer + 0.5f;
+                ArenaCamera.Shake(0.18f * ratio);
                 break;
             }
             default:
             {
                 strikeLanded = true;
-                opponent.TakeDamage(config.weaponDamage * 0.66f * Mathf.Lerp(0.5f, 1f, power), point, -weaponBody.transform.up, 0f, false, false);
-                ArenaCamera.Shake(0.08f);
+                gripped = target;
+                gripLocal = vb.transform.InverseTransformPoint(point);
+                gripTime = 0f;
+                gripTick = 0.42f;
+                target.TakeDamage(config.weaponDamage * CrusherDamage * 0.8f * power, point, -weaponBody.transform.up, HitKind.Stab, health);
+                ArenaCamera.Shake(0.07f);
                 break;
             }
         }
     }
 
+    /// <summary>The crusher holds on and drives its beak deeper. Letting go after a long squeeze tears a part out.</summary>
+    bool UpdateGrip(float dt, bool held, float power)
+    {
+        Rigidbody vb = gripped.Body;
+        if (vb == null) { gripped = null; return false; }
+        Vector3 beak = weaponBody.transform.TransformPoint(config.weaponReach);
+        Vector3 wound = vb.transform.TransformPoint(gripLocal);
+        gripTime += dt;
+        bool slipped = (beak - wound).magnitude > 0.65f;
+        if (!held || slipped || gripped.IsDead || gripTime > 2.6f)
+        {
+            RobotDamageVisual dv = vb.GetComponent<RobotDamageVisual>();
+            if (dv != null && gripTime > 1.6f && !gripped.IsDead) dv.RipPart(wound, transform.position - wound, ArenaFX.Instance);
+            gripped = null;
+            gripRest = 0.9f;
+            return false;
+        }
+        // The two robots are locked together at the beak.
+        Vector3 f = (beak - wound) * 9000f + (body.GetPointVelocity(beak) - vb.GetPointVelocity(wound)) * 700f;
+        f = Vector3.ClampMagnitude(f, 2200f);
+        if (!vb.isKinematic) vb.AddForceAtPosition(f, wound, ForceMode.Force);
+        body.AddForceAtPosition(-f, beak, ForceMode.Force);
+
+        gripTick -= dt;
+        if (gripTick <= 0f)
+        {
+            gripTick = 0.42f;
+            float pressure = Mathf.Lerp(0.5f, 1f, gripTime / 2f);
+            gripped.TakeDamage(config.weaponDamage * CrusherDamage * pressure * power, wound, -weaponBody.transform.up, HitKind.Stab, health);
+        }
+        return true;
+    }
+
     void StopWeapon()
     {
         WeaponHot = false;
+        gripped = null;
         if (weaponJoint == null) return;
         JointMotor motor = weaponJoint.motor;
         motor.targetVelocity = 0f;

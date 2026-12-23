@@ -106,17 +106,32 @@ public static class RWInput
         }
     }
 
-    public static bool RestartPressed
+    /// <summary>Escape or gamepad Start: pause menu.</summary>
+    public static bool PausePressed
     {
         get
         {
 #if ENABLE_INPUT_SYSTEM
             Keyboard kb = Keyboard.current;
-            bool key = kb != null && (kb.rKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame);
             Gamepad pad = Gamepad.current;
-            return key || (pad != null && pad.startButton.wasPressedThisFrame);
+            return (kb != null && kb.escapeKey.wasPressedThisFrame) || (pad != null && pad.startButton.wasPressedThisFrame);
 #else
-            return Input.GetKeyDown(KeyCode.R) || Input.GetKeyDown(KeyCode.Return);
+            return Input.GetKeyDown(KeyCode.Escape);
+#endif
+        }
+    }
+
+    /// <summary>C or gamepad Y: next camera view.</summary>
+    public static bool CameraPressed
+    {
+        get
+        {
+#if ENABLE_INPUT_SYSTEM
+            Keyboard kb = Keyboard.current;
+            Gamepad pad = Gamepad.current;
+            return (kb != null && kb.cKey.wasPressedThisFrame) || (pad != null && pad.buttonNorth.wasPressedThisFrame);
+#else
+            return Input.GetKeyDown(KeyCode.C);
 #endif
         }
     }

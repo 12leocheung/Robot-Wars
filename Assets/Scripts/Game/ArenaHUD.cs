@@ -1,15 +1,19 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
-/// <summary>Health bars, robot names, round banner and the hold-X damage diagram, built in code.</summary>
+/// <summary>In-fight display: a steel plate with a lamp gauge for every robot, the match clock, announcements, the verdict and the damage report.</summary>
 public class ArenaHUD : MonoBehaviour
 {
-    private RobotHealth playerHealth, enemyHealth;
+    class Badge { public ArenaGame.Fighter f; public LampGauge gauge; public Text condition; public Image plate; }
+
+    private ArenaGame game;
+    private RobotHealth playerHealth;
     private RobotDamageVisual playerVisual;
-    private Image playerFill, enemyFill;
-    private Text playerName, enemyName, playerWeapon, enemyWeapon, banner, hint;
-    private Sprite white;
-    private Font font;
+    private readonly List<Badge> badges = new List<Badge>();
+    private Text clock, punch, news, count, countTip, hint;
+    private GameObject countPlate, newsPlate, verdict;
+    private float punchAge = 9f, newsAge = 9f, verdictAge;
 
     // ---- Damage diagram ----
     private GameObject damagePanel;
@@ -24,82 +28,139 @@ public class ArenaHUD : MonoBehaviour
     private static readonly string[] RowNames = { "ARMOUR", "WHEELS", "MOTOR", "BATTERY", "BOARD" };
     private const int StOk = 0, StMild = 1, StSerious = 2, StGone = 3;
 
-    public void Init(RobotHealth player, RobotHealth enemy, RobotConfig pCfg, RobotConfig eCfg)
+    static readonly Vector2 TopLeft = new Vector2(0f, 1f), TopRight = new Vector2(1f, 1f), Top = new Vector2(0.5f, 1f), Bottom = new Vector2(0.5f, 0f), Mid = new Vector2(0.5f, 0.5f);
+
+    public void Init(ArenaGame owner, ArenaGame.Fighter player, List<ArenaGame.Fighter> fighters)
     {
-        playerHealth = player;
-        enemyHealth = enemy;
-        if (player != null) playerVisual = player.GetComponent<RobotDamageVisual>();
-        Build(pCfg, eCfg);
+        game = owner;
+        playerHealth = player.health;
+        playerVisual = player.go.GetComponent<RobotDamageVisual>();
+        Transform root = ArenaUI.MakeCanvas("HUD Canvas", transform, 5).transform;
+
+        AddBadge(root, player, TopLeft, new Vector2(24f, -20f), true);
+        bool duel = fighters.Count == 2;
+        float y = -20f;
+        foreach (ArenaGame.Fighter f in fighters)
+        {
+            if (f == player) continue;
+            AddBadge(root, f, TopRight, new Vector2(-24f, y), duel);
+            y -= 88f;
+        }
+
+        // Match clock.
+        Image box = ArenaUI.Pic("Clock", root, Top, Top, new Vector2(0f, -14f), new Vector2(250f, 104f), ArenaUI.Plate, ArenaUI.Steel);
+        ArenaUI.Pic("Stripe", box.transform, Bottom, Bottom, new Vector2(0f, 10f), new Vector2(170f, 9f), ArenaUI.HazardStripe, Color.white);
+        clock = ArenaUI.Label("Time", box.transform, Mid, Mid, new Vector2(0f, 6f), new Vector2(240f, 70f), 56, TextAnchor.MiddleCenter, ArenaUI.Bone, "");
+
+        // Count-out board.
+        Image cp = ArenaUI.Pic("CountPlate", root, Top, Top, new Vector2(0f, -178f), new Vector2(860f, 96f), ArenaUI.Plate, new Color(0.42f, 0.12f, 0.08f));
+        countPlate = cp.gameObject;
+        count = ArenaUI.Label("Count", cp.transform, Mid, Mid, new Vector2(0f, 14f), new Vector2(840f, 50f), 34, TextAnchor.MiddleCenter, ArenaUI.Bone, "");
+        countTip = ArenaUI.Label("Tip", cp.transform, Mid, Mid, new Vector2(0f, -22f), new Vector2(840f, 30f), 22, TextAnchor.MiddleCenter, ArenaUI.Amber, "");
+        countPlate.SetActive(false);
+
+        Image np = ArenaUI.Pic("News", root, Bottom, Bottom, new Vector2(0f, 74f), new Vector2(760f, 58f), ArenaUI.Slot, ArenaUI.DarkSteel);
+        newsPlate = np.gameObject;
+        ArenaUI.Pic("StripeL", np.transform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(6f, 0f), new Vector2(40f, 46f), ArenaUI.HazardStripe, Color.white);
+        ArenaUI.Pic("StripeR", np.transform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-6f, 0f), new Vector2(40f, 46f), ArenaUI.HazardStripe, Color.white);
+        news = ArenaUI.Label("NewsText", np.transform, Mid, Mid, Vector2.zero, new Vector2(660f, 50f), 30, TextAnchor.MiddleCenter, ArenaUI.Bone, "");
+        newsPlate.SetActive(false);
+
+        punch = ArenaUI.Label("Punch", root, Mid, Mid, new Vector2(0f, 120f), new Vector2(1500f, 260f), 190, TextAnchor.MiddleCenter, ArenaUI.Bone, "");
+        Outline edge = punch.gameObject.AddComponent<Outline>();
+        edge.effectColor = new Color(0f, 0f, 0f, 0.9f);
+        edge.effectDistance = new Vector2(5f, -5f);
+
+        string fire = player.health.config.IsSpinnerType() ? "E: WEAPON ON / OFF" : "HOLD E: WEAPON";
+        hint = ArenaUI.Label("Hint", root, Bottom, Bottom, new Vector2(0f, 20f), new Vector2(1600f, 34f), 22, TextAnchor.MiddleCenter, new Color(1f, 1f, 1f, 0.75f),
+            "WASD: DRIVE     " + fire + "     C: CAMERA     TAB: STATS     ESC: MENU");
+
+        BuildDamageDiagram(root, player.health.config);
     }
 
-    public void SetBanner(string text, Color color)
+    void AddBadge(Transform root, ArenaGame.Fighter f, Vector2 corner, Vector2 pos, bool big)
     {
-        if (banner == null) return;
-        banner.text = text;
-        banner.color = color;
+        bool right = corner.x > 0.5f;
+        Vector2 size = big ? new Vector2(560f, 124f) : new Vector2(400f, 80f);
+        RobotConfig cfg = f.health.config;
+        Image plate = ArenaUI.Pic("Badge_" + f.name, root, corner, corner, pos, size, ArenaUI.Plate, ArenaUI.Steel);
+        float inset = big ? 34f : 26f, sx = right ? -1f : 1f;
+        TextAnchor near = right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft, far = right ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
+        Vector2 farCorner = new Vector2(1f - corner.x, 1f);
+        // A swatch in the robot's own paint.
+        ArenaUI.Pic("Paint", plate.transform, corner, corner, new Vector2(sx * inset, big ? -17f : -12f), new Vector2(12f, big ? 34f : 24f), ArenaUI.Slot, Color.Lerp(cfg.primaryColor, Color.white, 0.18f));
+        ArenaUI.Label("Name", plate.transform, corner, corner, new Vector2(sx * (inset + 22f), big ? -14f : -9f), new Vector2(300f, big ? 40f : 30f), big ? 34 : 25, near, f.isPlayer ? ArenaUI.Amber : ArenaUI.Bone, f.name.ToUpperInvariant());
+        Badge b = new Badge { f = f, plate = plate };
+        b.condition = ArenaUI.Label("Condition", plate.transform, farCorner, farCorner, new Vector2(-sx * inset, big ? -18f : -11f), new Vector2(220f, big ? 34f : 26f), big ? 22 : 17, far, ArenaUI.Bone, "");
+        b.gauge = LampGauge.Make(plate.transform, corner, corner, new Vector2(sx * inset, big ? -56f : -41f), new Vector2(size.x - inset * 2f, big ? 34f : 26f), big ? 24 : 18, right);
+        if (big) ArenaUI.Label("Weapon", plate.transform, corner, corner, new Vector2(sx * inset, -92f), new Vector2(400f, 22f), 17, near, ArenaUI.Dim, cfg.weaponName.ToUpperInvariant());
+        badges.Add(b);
     }
 
-    public void ClearBanner()
+    /// <summary>A huge word that slams in and fades (countdown).</summary>
+    public void Punch(string text, Color color)
     {
-        if (banner != null) banner.text = "";
+        punch.text = text;
+        punch.color = color;
+        punchAge = 0f;
     }
 
-    void Build(RobotConfig pCfg, RobotConfig eCfg)
+    /// <summary>A short line of news at the bottom of the screen.</summary>
+    public void Announce(string text)
     {
-        white = MakeWhiteSprite();
-        font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        if (font == null) font = Font.CreateDynamicFontFromOSFont("Arial", 20);
+        news.text = text;
+        newsAge = 0f;
+        newsPlate.SetActive(true);
+    }
 
-        GameObject canvasGo = new GameObject("HUD Canvas");
-        canvasGo.transform.SetParent(transform, false);
-        Canvas canvas = canvasGo.AddComponent<Canvas>();
-        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        CanvasScaler scaler = canvasGo.AddComponent<CanvasScaler>();
-        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        scaler.referenceResolution = new Vector2(1920f, 1080f);
-        scaler.matchWidthOrHeight = 0.5f;
-        canvasGo.AddComponent<GraphicRaycaster>();
-        Transform root = canvasGo.transform;
+    public void SetCount(string text, string tip)
+    {
+        countPlate.SetActive(text != "");
+        count.text = text;
+        countTip.text = tip;
+        count.rectTransform.anchoredPosition = new Vector2(0f, tip == "" ? 0f : 14f);
+    }
 
-        // ---- Player panel (top left) ----
-        MakeImage("PlayerPanelBg", root, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, -24f), new Vector2(650f, 108f), new Color(0.03f, 0.03f, 0.04f, 0.72f));
-        playerName = MakeText("PlayerName", root, new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, 1f), new Vector2(48f, -32f), new Vector2(620f, 34f), 26, TextAnchor.MiddleLeft, Color.white);
-        playerName.fontStyle = FontStyle.Bold;
-        playerName.text = pCfg != null ? pCfg.robotName.ToUpperInvariant() : "PLAYER";
-        Image pBg = MakeImage("PlayerBarBg", root, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(48f, -68f), new Vector2(600f, 26f), new Color(0.12f, 0.12f, 0.13f, 0.95f));
-        playerFill = MakeImage("PlayerBarFill", pBg.transform, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-4f, -4f), new Color(0.25f, 0.85f, 0.35f, 1f));
-        playerFill.type = Image.Type.Filled;
-        playerFill.fillMethod = Image.FillMethod.Horizontal;
-        playerFill.fillOrigin = (int)Image.OriginHorizontal.Left;
-        playerWeapon = MakeText("PlayerWeapon", root, new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, 1f), new Vector2(48f, -96f), new Vector2(620f, 26f), 18, TextAnchor.MiddleLeft, new Color(0.9f, 0.85f, 0.7f, 1f));
-        playerWeapon.text = "WEAPON: " + (pCfg != null ? pCfg.weaponName.ToUpperInvariant() : "") + "   [E / A]";
+    /// <summary>Two armoured doors slam shut over the arena with the verdict across them.</summary>
+    public void ShowVerdict(bool won, string how)
+    {
+        hint.enabled = false;
+        newsPlate.SetActive(false);
+        verdict = new GameObject("Verdict", typeof(RectTransform));
+        RectTransform v = verdict.GetComponent<RectTransform>();
+        v.SetParent(clock.transform.parent.parent, false);
+        v.anchorMin = v.anchorMax = Mid;
+        Color steel = won ? new Color(0.46f, 0.34f, 0.12f) : new Color(0.36f, 0.12f, 0.10f);
+        for (int s = -1; s <= 1; s += 2)
+        {
+            Image door = ArenaUI.Pic(s < 0 ? "DoorL" : "DoorR", v, Mid, new Vector2(s < 0 ? 1f : 0f, 0.5f), Vector2.zero, new Vector2(1100f, 300f), ArenaUI.Plate, steel);
+            for (int k = -1; k <= 1; k += 2) ArenaUI.Pic("Stripe", door.transform, Mid, Mid, new Vector2(0f, k * 122f), new Vector2(1030f, 20f), ArenaUI.HazardStripe, Color.white);
+        }
+        Text t = ArenaUI.Label("Word", v, Mid, Mid, new Vector2(0f, 24f), new Vector2(1500f, 170f), 150, TextAnchor.MiddleCenter, won ? ArenaUI.Amber : ArenaUI.Bone, won ? "YOU WIN!" : "YOU LOSE");
+        Outline o = t.gameObject.AddComponent<Outline>();
+        o.effectColor = new Color(0f, 0f, 0f, 0.9f);
+        o.effectDistance = new Vector2(4f, -4f);
+        ArenaUI.Label("How", v, Mid, Mid, new Vector2(0f, -76f), new Vector2(1200f, 44f), 36, TextAnchor.MiddleCenter, ArenaUI.Bone, how);
+        verdictAge = 0f;
+        MoveVerdict();
+    }
 
-        // ---- Enemy panel (top right) ----
-        MakeImage("EnemyPanelBg", root, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-30f, -24f), new Vector2(650f, 108f), new Color(0.03f, 0.03f, 0.04f, 0.72f));
-        enemyName = MakeText("EnemyName", root, new Vector2(0.5f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-48f, -32f), new Vector2(620f, 34f), 26, TextAnchor.MiddleRight, Color.white);
-        enemyName.fontStyle = FontStyle.Bold;
-        enemyName.text = eCfg != null ? eCfg.robotName.ToUpperInvariant() : "ENEMY";
-        Image eBg = MakeImage("EnemyBarBg", root, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-48f, -68f), new Vector2(600f, 26f), new Color(0.12f, 0.12f, 0.13f, 0.95f));
-        enemyFill = MakeImage("EnemyBarFill", eBg.transform, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-4f, -4f), new Color(0.25f, 0.85f, 0.35f, 1f));
-        enemyFill.type = Image.Type.Filled;
-        enemyFill.fillMethod = Image.FillMethod.Horizontal;
-        enemyFill.fillOrigin = (int)Image.OriginHorizontal.Right;
-        enemyWeapon = MakeText("EnemyWeapon", root, new Vector2(0.5f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-48f, -96f), new Vector2(620f, 26f), 18, TextAnchor.MiddleRight, new Color(0.9f, 0.85f, 0.7f, 1f));
-        enemyWeapon.text = "WEAPON: " + (eCfg != null ? eCfg.weaponName.ToUpperInvariant() : "");
+    public void HideVerdict() { if (verdict != null) Destroy(verdict); }
 
-        // ---- Banner ----
-        banner = MakeText("Banner", root, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 130f), new Vector2(1500f, 150f), 84, TextAnchor.MiddleCenter, new Color(1f, 0.85f, 0.2f, 1f));
-        banner.fontStyle = FontStyle.Bold;
-        banner.text = "";
-
-        // ---- Hint ----
-        hint = MakeText("Hint", root, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 22f), new Vector2(1600f, 40f), 24, TextAnchor.MiddleCenter, new Color(1f, 1f, 1f, 0.8f));
-        hint.text = "WASD / Left Stick: Drive & Steer      E / Space / A: Weapon      Tab / X: Toggle Damage Diagram      R: New Fight";
-
-        // ---- Damage diagram (hidden until X / Tab is held) ----
-        BuildDamageDiagram(root, pCfg);
-
-        // ---- Enemy panel text etc. ----
+    void MoveVerdict()
+    {
+        float k = Mathf.Clamp01(verdictAge / 0.28f);
+        float gap = (1f - k * k) * 1300f;
+        if (k >= 1f) gap = Mathf.Abs(Mathf.Sin((verdictAge - 0.28f) * 22f)) * 26f * Mathf.Exp(-(verdictAge - 0.28f) * 9f);
+        ((RectTransform)verdict.transform.Find("DoorL")).anchoredPosition = new Vector2(-gap, 0f);
+        ((RectTransform)verdict.transform.Find("DoorR")).anchoredPosition = new Vector2(gap, 0f);
+        float stamp = Mathf.Clamp01((verdictAge - 0.3f) / 0.16f);
+        foreach (string n in new[] { "Word", "How" })
+        {
+            Transform w = verdict.transform.Find(n);
+            w.gameObject.SetActive(stamp > 0f);
+            w.localScale = Vector3.one * Mathf.Lerp(1.9f, 1f, stamp);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -116,22 +177,21 @@ public class ArenaHUD : MonoBehaviour
         Color tint = cfg != null ? cfg.primaryColor : new Color(0.4f, 0.6f, 0.9f);
         Color accent = cfg != null ? cfg.accentColor : new Color(0.95f, 0.75f, 0.2f);
 
-        Image panelBg = MakeImage("DamagePanel", root, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, -142f), new Vector2(420f, 800f), new Color(0.03f, 0.03f, 0.04f, 0.78f));
-        panelBg.sprite = round;
-        panelBg.type = Image.Type.Sliced;
+        Image panelBg = ArenaUI.Pic("DamagePanel", root, TopLeft, TopLeft, new Vector2(24f, -152f), new Vector2(420f, 762f), ArenaUI.Plate, new Color(0.24f, 0.25f, 0.27f, 0.93f));
+        panelBg.rectTransform.localScale = Vector3.one * 0.86f;
         damagePanel = panelBg.gameObject;
         Transform panel = panelBg.transform;
 
-        Text title = MakeText("DamageTitle", panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(18f, -8f), new Vector2(300f, 26f), 18, TextAnchor.MiddleLeft, Color.white);
+        Text title = MakeText("DamageTitle", panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(40f, -10f), new Vector2(300f, 30f), 24, TextAnchor.MiddleLeft, Color.white);
         title.fontStyle = FontStyle.Bold;
-        title.text = "DAMAGE REPORT";
-        Text hold = MakeText("DamageHold", panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -10f), new Vector2(150f, 22f), 13, TextAnchor.MiddleRight, new Color(1f, 1f, 1f, 0.55f));
-        hold.text = "[X] TOGGLE";
+        title.text = "ROBOT CONDITION";
+        Text hold = MakeText("DamageHold", panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-40f, -14f), new Vector2(150f, 22f), 15, TextAnchor.MiddleRight, new Color(1f, 1f, 1f, 0.55f));
+        hold.text = "TAB";
 
         // Legend swatches.
-        MakeLegendItem(panel, "MILD", new Vector2(18f, -38f), new Color(1f, 0.82f, 0.15f, 1f), round);
-        MakeLegendItem(panel, "SERIOUS", new Vector2(100f, -38f), new Color(0.95f, 0.2f, 0.12f, 1f), round);
-        MakeLegendItem(panel, "TORN OFF", new Vector2(206f, -38f), new Color(0.2f, 0.2f, 0.24f, 1f), round);
+        MakeLegendItem(panel, "MILD", new Vector2(40f, -44f), new Color(1f, 0.82f, 0.15f, 1f), round);
+        MakeLegendItem(panel, "SERIOUS", new Vector2(130f, -44f), new Color(0.95f, 0.2f, 0.12f, 1f), round);
+        MakeLegendItem(panel, "TORN OFF", new Vector2(246f, -44f), new Color(0.2f, 0.2f, 0.24f, 1f), round);
 
         // Diagram container, top-down view: robot nose points up.
         GameObject dgo = new GameObject("RobotDiagram", typeof(RectTransform));
@@ -140,10 +200,10 @@ public class ArenaHUD : MonoBehaviour
         drt.anchorMin = new Vector2(0.5f, 1f);
         drt.anchorMax = new Vector2(0.5f, 1f);
         drt.pivot = new Vector2(0.5f, 1f);
-        drt.anchoredPosition = new Vector2(0f, -60f);
-        drt.sizeDelta = new Vector2(400f, 540f);
+        drt.anchoredPosition = new Vector2(0f, -70f);
+        drt.sizeDelta = new Vector2(400f, 500f);
         Transform d = dgo.transform;
-        float s = 140f;
+        float s = 122f;
 
         // Translucent hull silhouette with an accent outline.
         Color hull = Color.Lerp(tint, Color.white, 0.3f);
@@ -205,11 +265,11 @@ public class ArenaHUD : MonoBehaviour
         rowText = new Text[RowNames.Length];
         for (int i = 0; i < RowNames.Length; i++)
         {
-            float y = -608f - i * 27f;
-            rowSwatch[i] = MakeImage("RowSwatch_" + RowNames[i], panel, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, y), new Vector2(13f, 13f), DmgColor(StOk));
+            float y = -588f - i * 29f;
+            rowSwatch[i] = MakeImage("RowSwatch_" + RowNames[i], panel, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(42f, y), new Vector2(13f, 13f), DmgColor(StOk));
             rowSwatch[i].sprite = round;
             rowSwatch[i].type = Image.Type.Sliced;
-            rowText[i] = MakeText("RowText_" + RowNames[i], panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(44f, y + 2f), new Vector2(360f, 22f), 15, TextAnchor.MiddleLeft, Color.white);
+            rowText[i] = MakeText("RowText_" + RowNames[i], panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(66f, y + 4f), new Vector2(330f, 22f), 19, TextAnchor.MiddleLeft, Color.white);
         }
 
         damagePanel.SetActive(false);
@@ -233,7 +293,7 @@ public class ArenaHUD : MonoBehaviour
         rt.offsetMin = Vector2.zero;
         rt.offsetMax = Vector2.zero;
         Text txt = go.AddComponent<Text>();
-        txt.font = font;
+        txt.font = ArenaUI.Heavy;
         txt.fontSize = size;
         txt.alignment = TextAnchor.MiddleCenter;
         txt.color = new Color(1f, 1f, 1f, 0.92f);
@@ -350,39 +410,40 @@ public class ArenaHUD : MonoBehaviour
 
     void Update()
     {
-        if (playerHealth != null && playerFill != null)
+        float dt = Time.unscaledDeltaTime;
+        foreach (Badge b in badges)
         {
-            float f = playerHealth.HealthFraction;
-            playerFill.fillAmount = f;
-            playerFill.color = Color.Lerp(new Color(0.95f, 0.2f, 0.12f, 1f), new Color(0.25f, 0.85f, 0.35f, 1f), f);
-            if (playerName != null)
-                playerName.text = (playerHealth.config != null ? playerHealth.config.robotName.ToUpperInvariant() : "PLAYER") + (playerHealth.IsBurning ? "   - BURNING!" : "");
-        }
-        if (enemyHealth != null && enemyFill != null)
-        {
-            float f = enemyHealth.HealthFraction;
-            enemyFill.fillAmount = f;
-            enemyFill.color = Color.Lerp(new Color(0.95f, 0.2f, 0.12f, 1f), new Color(0.25f, 0.85f, 0.35f, 1f), f);
-            if (enemyName != null)
-                enemyName.text = (enemyHealth.config != null ? enemyHealth.config.robotName.ToUpperInvariant() : "ENEMY") + (enemyHealth.IsBurning ? "   - BURNING!" : "");
+            float f = b.f.health.HealthFraction;
+            bool gone = b.f.isOut || b.f.health.IsDead;
+            b.gauge.Set(gone ? 0f : f);
+            bool burning = b.f.health.IsBurning && !gone;
+            b.condition.text = burning ? "ON FIRE" : (gone && b.f.outcome != "" ? b.f.outcome : ArenaUI.ConditionWord(f, gone));
+            b.condition.color = gone ? ArenaUI.Dim : (burning ? ArenaUI.Red : ArenaUI.HealthColor(f));
+            b.plate.color = gone ? ArenaUI.DarkSteel : ArenaUI.Steel;
         }
 
-        if (damagePanel != null)
-        {
-            if (RWInput.DamageViewTogglePressed) damageShown = !damageShown;
-            if (damagePanel.activeSelf != damageShown) damagePanel.SetActive(damageShown);
-            if (damageShown) RefreshDamage();
-        }
-    }
+        int left = Mathf.CeilToInt(game.TimeLeft);
+        clock.text = left / 60 + ":" + (left % 60).ToString("00");
+        clock.color = left <= 15 && game.Fighting && Mathf.Repeat(Time.unscaledTime, 1f) < 0.5f ? ArenaUI.Red : ArenaUI.Bone;
 
-    Sprite MakeWhiteSprite()
-    {
-        Texture2D t = new Texture2D(4, 4);
-        Color[] px = new Color[16];
-        for (int i = 0; i < px.Length; i++) px[i] = Color.white;
-        t.SetPixels(px);
-        t.Apply();
-        return Sprite.Create(t, new Rect(0f, 0f, 4f, 4f), new Vector2(0.5f, 0.5f));
+        punchAge += dt;
+        punch.enabled = punchAge < 0.95f;
+        if (punch.enabled)
+        {
+            punch.rectTransform.localScale = Vector3.one * Mathf.Lerp(1.8f, 1f, Mathf.Clamp01(punchAge / 0.13f));
+            Color c = punch.color;
+            c.a = Mathf.Clamp01((0.95f - punchAge) / 0.3f);
+            punch.color = c;
+        }
+        newsAge += dt;
+        if (newsAge > 2.8f && newsPlate.activeSelf) newsPlate.SetActive(false);
+        if (verdict != null) { verdictAge += dt; MoveVerdict(); }
+
+        if (RWInput.DamageViewTogglePressed) damageShown = !damageShown;
+        // Always on when chosen in the settings menu; otherwise Tab shows and hides it.
+        bool show = MatchSettings.StatsAlwaysOn || damageShown;
+        if (damagePanel.activeSelf != show) damagePanel.SetActive(show);
+        if (show) RefreshDamage();
     }
 
     /// <summary>Procedural rounded rectangle sprite for 9-slicing. Thickness 0 = filled, above 0 = outline ring.</summary>
@@ -437,7 +498,6 @@ public class ArenaHUD : MonoBehaviour
         rt.anchoredPosition = pos;
         rt.sizeDelta = size;
         Image img = go.AddComponent<Image>();
-        img.sprite = white;
         img.color = color;
         img.raycastTarget = false;
         return img;
@@ -454,7 +514,7 @@ public class ArenaHUD : MonoBehaviour
         rt.anchoredPosition = pos;
         rt.sizeDelta = size;
         Text txt = go.AddComponent<Text>();
-        txt.font = font;
+        txt.font = ArenaUI.Heavy;
         txt.fontSize = fontSize;
         txt.alignment = align;
         txt.color = color;
