@@ -19,13 +19,19 @@ public static class ArenaSceneBuilder
 
     static ArenaSceneBuilder()
     {
-        if (!File.Exists(MarkerPath))
+        // Library is not in Git, so also check the scene: a fresh clone must not rebuild over committed work.
+        if (NeedsFirstBuild())
         {
             EditorApplication.delayCall += () =>
             {
-                if (!File.Exists(MarkerPath)) BuildAll();
+                if (NeedsFirstBuild()) BuildAll();
             };
         }
+    }
+
+    static bool NeedsFirstBuild()
+    {
+        return !File.Exists(MarkerPath) && !File.Exists(ScenePath);
     }
 
     [MenuItem("Robot Wars/Rebuild Arena")]
