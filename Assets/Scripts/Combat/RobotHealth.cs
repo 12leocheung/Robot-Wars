@@ -39,6 +39,13 @@ public class RobotHealth : MonoBehaviour, IHittable
     public float MotherboardFraction { get { return Mathf.Clamp01(motherboardHealth / 100f); } }
     public float EngineFraction { get { return Mathf.Clamp01(engineHealth / 100f); } }
     private readonly Dictionary<string, float> wheelHealth = new Dictionary<string, float>();
+    private readonly Dictionary<string, float> guardHealth = new Dictionary<string, float>();
+    private float weaponHealth = 100f;
+    /// <summary>Remaining health (0..1) of the weapon. It only suffers once the robot itself is badly beaten up.</summary>
+    public float WeaponFraction { get { return Mathf.Clamp01(weaponHealth / 100f); } }
+    public bool WeaponLost { get; private set; }
+    // Below this share of the robot's health its weapon mounts are exposed.
+    public const float WeaponExposedAt = 0.45f;
     /// <summary>Remaining health (0..1) of one wheel, used by the damage diagram.</summary>
     public float WheelFraction(string name)
     {
@@ -50,6 +57,7 @@ public class RobotHealth : MonoBehaviour, IHittable
     public event Action<RobotHealth> OnDied;
 
     private RobotDamageVisual visual;
+    private RobotController ctrl;
     private int nextRipStage;
     private int nextPartStage;
     // Health fractions at which a body part (bumper, rail, exhaust...) is torn off.
@@ -75,6 +83,7 @@ public class RobotHealth : MonoBehaviour, IHittable
         config = GetComponent<RobotConfig>();
         visual = GetComponent<RobotDamageVisual>();
         Body = GetComponent<Rigidbody>();
+        ctrl = GetComponent<RobotController>();
         if (config != null) currentHealth = config.maxHealth;
         batteryHealth = batteryMax;
         BurnPerSecond = 0.7f;
@@ -94,6 +103,17 @@ public class RobotHealth : MonoBehaviour, IHittable
     public RobotHealth LastAttacker { get; private set; }
     public float LastAttackedAt { get; private set; }
 
+    /// <summary>Knocks the robot out without a blow: it has dropped into the pit.</summary>
+    public void Eliminate()
+    {
+        if (IsDead) return;
+        quiet = true;
+        currentHealth = 0f;
+        Die(transform.position, Vector3.up);
+        if (OnDamaged != null) OnDamaged(this, 0f);
+    }
+    private bool quiet;
+
     /// <summary>Applies the damage of one blow. The caller works out the energy; the armour, the place that was hit
     /// and the kind of blow decide what it does. Knockback is up to the caller.</summary>
     public void TakeDamage(float amount, Vector3 point, Vector3 dir, HitKind kind, RobotHealth attacker)
@@ -103,6 +123,9 @@ public class RobotHealth : MonoBehaviour, IHittable
         bool armoured = visual != null && visual.ArmourAt(point);
         if (kind == HitKind.Blunt || kind == HitKind.Cut) amount *= armoured ? 0.75f : 1.2f;
         if (isPlayer && attacker != null) amount *= MatchSettings.EnemyDamageScale;
+        // A really big blow bends the frame, not only the plate it lands on.
+        float heavy = kind == HitKind.Fire ? 0f : Mathf.InverseLerp(7f, 20f, amount);
+        amount *= 1f + 0.55f * heavy;
         if (attacker != null && attacker != this)
         {
             attacker.DamageDealt += Mathf.Min(amount, currentHealth);
@@ -115,6 +138,7 @@ public class RobotHealth : MonoBehaviour, IHittable
 
         ArenaFX fx = ArenaFX.Instance;
         if (fx != null && kind != HitKind.Fire) fx.Sparks(point, dir, Mathf.Clamp(amount / 8f, 0.2f, 1.8f));
+        GameAudio.Blow(point, amount, kind);
         // A spike goes through the plate and into whatever is behind it.
         float parts = kind == HitKind.Stab ? 1.4f : 1f;
 
@@ -129,10 +153,7 @@ public class RobotHealth : MonoBehaviour, IHittable
                 batteryHealth = Mathf.Max(0f, batteryHealth - amount * 0.28f * parts);
                 if (batteryHealth <= 0f) OnBatteryDestroyed(point, dir);
                 // A hard hit on a weak battery starts a short fuse: smoke, sparks, then an explosion.
-                else if (amount >= 9f && batteryHealth < 40f && !fuseLit && !BatteryLost && UnityEngine.Random.value < 0.15f)
-                {
-                    StartBatteryFuse(bat.position, dir);
-                }
+                else if (amount >= 9f && batteryHealth < 40f && !IsBurning && UnityEngine.Random.value < 0.25f) BatteryFire(bat.position, dir);
             }
             // Motherboard hits: sparks at the board, and the drive starts to fail.
             Transform mb = visual.FindAttached("Motherboard");
@@ -150,18 +171,17 @@ public class RobotHealth : MonoBehaviour, IHittable
                 if (fx != null) fx.SmokePuff(point);
                 if (engineHealth <= 45f) DamageEngine(eng.position, dir);
             }
-            // Hits near a wheel wear that wheel down; the diagram shows each wheel's state.
-            Transform hitWheel = NearestWheel(point, 0.5f);
-            if (amount >= 4f && hitWheel != null)
+            // The shock of a heavy blow travels through the whole robot.
+            if (heavy > 0f)
             {
-                wheelHealth[hitWheel.name] = Mathf.Max(0f, WheelFraction(hitWheel.name) - amount * 0.85f / 100f * 3f);
+                if (!BatteryLost) batteryHealth = Mathf.Max(1f, batteryHealth - amount * 0.35f * heavy);
+                engineHealth -= amount * 0.7f * heavy;
+                motherboardHealth -= amount * 0.6f * heavy;
+                if (engineHealth <= 45f && eng != null) DamageEngine(eng.position, dir);
+                if (motherboardHealth <= 45f && mb != null) DamageMotherboard(mb.position, dir);
             }
-            // Wheels only come off from a hard hit that lands right on the wheel, and only once the robot is damaged.
-            if (amount >= 10f && fraction < 0.9f)
-            {
-                float wheelChance = Mathf.Clamp01((amount - 8f) / 26f) * 0.5f;
-                if (UnityEngine.Random.value < wheelChance) visual.RipWheelAt(point, dir, fx, 0.4f);
-            }
+            HurtWheel(point, dir, amount, kind, fx);
+            HurtWeapon(point, dir, amount, kind, fraction);
         }
 
         // A heavy hit now and then starts a small fire, more often on a badly damaged robot.
@@ -174,7 +194,10 @@ public class RobotHealth : MonoBehaviour, IHittable
         if (visual != null && kind != HitKind.Fire)
         {
             visual.Dent(point, dir, amount);
-            if (kind == HitKind.Stab) visual.Puncture(point, dir, Mathf.Clamp(0.03f + amount * 0.004f, 0.035f, 0.075f));
+            float hole = kind == HitKind.Stab ? Mathf.Clamp(0.022f + amount * 0.003f, 0.025f, 0.055f)
+                : kind == HitKind.Cut && amount >= 5f ? Mathf.Clamp(0.028f + amount * 0.0022f, 0.03f, 0.08f)
+                : kind == HitKind.Blunt && amount >= 10f ? 0.05f : 0f;
+            if (hole > 0f) visual.Puncture(point, dir, hole);
         }
 
         // Rip off armor panels at 75%, 50% and 25% health.
@@ -193,6 +216,55 @@ public class RobotHealth : MonoBehaviour, IHittable
 
         if (currentHealth <= 0f) Die(point, dir);
     }
+
+    /// <summary>A blow on or beside a wheel first has to get through whatever protects it: a guard rail, a mudguard, a side pod.
+    /// Only a bare wheel gets hurt: its hub bends and its bolts shear, it runs more and more crooked, and once nothing holds it
+    /// any more it comes off. That always takes at least three good hits.</summary>
+    void HurtWheel(Vector3 point, Vector3 dir, float amount, HitKind kind, ArenaFX fx)
+    {
+        if (kind == HitKind.Fire) return;
+        Transform w = NearestWheel(point, WheelReach);
+        if (w == null) return;
+        float direct = Mathf.InverseLerp(WheelReach, 0.32f, (w.position - point).magnitude);
+        Transform guard = visual.GuardFor(w.name);
+        if (guard != null)
+        {
+            float g;
+            if (!guardHealth.TryGetValue(guard.name, out g)) g = 1f;
+            g -= Mathf.Min(amount * 0.038f * Mathf.Max(direct, 0.35f), 0.7f);
+            guardHealth[guard.name] = g;
+            if (g <= 0f) visual.RipNamed(guard, point, dir, fx);
+            return;
+        }
+        float loss = Mathf.Min(amount * (kind == HitKind.Blunt ? 0.028f * config.bluntWear : 0.042f * config.cutWear) * direct, 0.4f);
+        float left = WheelFraction(w.name) - loss;
+        wheelHealth[w.name] = Mathf.Max(0f, left);
+        if (config.tracked)
+        {
+            // One belt runs over all the wheels of a side, so they share its condition.
+            char side = w.name[w.name.Length - 1];
+            foreach (Transform o in transform)
+                if (o.name.StartsWith("Wheel_") && o.name[o.name.Length - 1] == side) wheelHealth[o.name] = Mathf.Max(0f, left);
+        }
+        if (left > 0.001f) return;
+        if (config.tracked) visual.LoseTrack(w.localPosition.x < 0f ? "L" : "R", dir, fx);
+        else visual.LoseWheel(w, dir, Mathf.Clamp01(amount / 9f), fx);
+    }
+
+    /// <summary>The weapon is built to take blows. Only when the frame round it is badly damaged do its shaft, bearings and motor
+    /// suffer: by how hard the blow was and how near to the weapon it landed.</summary>
+    void HurtWeapon(Vector3 point, Vector3 dir, float amount, HitKind kind, float fraction)
+    {
+        if (WeaponLost || kind == HitKind.Fire || fraction > WeaponExposedAt) return;
+        float near = visual.WeaponCloseness(point);
+        if (near <= 0f) return;
+        weaponHealth -= Mathf.Min(amount * (kind == HitKind.Blunt ? 1.7f : 2.3f) * near, 55f);
+        if (weaponHealth > 0f) return;
+        weaponHealth = 0f;
+        WeaponLost = true;
+        visual.LoseWeapon(point, dir, amount, ArenaFX.Instance);
+    }
+    const float WheelReach = 0.62f;
 
     Transform NearestWheel(Vector3 point, float radius)
     {
@@ -231,7 +303,6 @@ public class RobotHealth : MonoBehaviour, IHittable
         if (BatteryLost || IsDead) return;
         BatteryLost = true;
         batteryHealth = 0f;
-        RobotController ctrl = GetComponent<RobotController>();
         if (ctrl != null) ctrl.powerCut = true;
         ArenaFX fx = ArenaFX.Instance;
         if (visual != null) visual.RipBattery(point, dir, fx);
@@ -245,8 +316,19 @@ public class RobotHealth : MonoBehaviour, IHittable
         BurnPerSecond = 1.5f;
         Ignite();
         burnTimeLeft = 4f;
-        // It may go into thermal runaway and explode after a short, sparking fuse.
-        if (UnityEngine.Random.value < 0.25f) StartBatteryFuse(point, dir);
+        // Now and then it goes into thermal runaway and explodes after a short, sparking fuse.
+        if (UnityEngine.Random.value < ExplodeChance) StartBatteryFuse(point, dir);
+    }
+
+    // How often a burning battery ends in an explosion.
+    const float ExplodeChance = 0.08f;
+
+    /// <summary>The pack catches fire while it is still in the robot.</summary>
+    void BatteryFire(Vector3 pos, Vector3 dir)
+    {
+        BurnPerSecond = 1.2f;
+        Ignite();
+        if (UnityEngine.Random.value < ExplodeChance) StartBatteryFuse(pos, dir);
     }
 
     void StartBatteryFuse(Vector3 pos, Vector3 dir)
@@ -341,7 +423,7 @@ public class RobotHealth : MonoBehaviour, IHittable
             if (d > radius) continue;
             float falloff = 1f - d / radius;
             Vector3 dir = d > 0.01f ? delta / d : Vector3.up;
-            float dmg = (other == this ? 9f : 13f) * Mathf.Lerp(0.35f, 1f, falloff);
+            float dmg = (other == this ? 24f : 15f) * Mathf.Lerp(0.35f, 1f, falloff);
             other.Body.AddForceAtPosition((dir + Vector3.up * 0.45f) * other.Body.mass * 2.2f * falloff, other.transform.position + Vector3.up * 0.2f, ForceMode.Impulse);
             other.TakeDamage(dmg, pos, dir, HitKind.Blunt, null);
         }
@@ -354,7 +436,6 @@ public class RobotHealth : MonoBehaviour, IHittable
         // Driving and the weapon use up about a third of the battery over a whole match. Only damage can flatten it.
         if (!BatteryLost && batteryHealth > 25f)
         {
-            RobotController ctrl = GetComponent<RobotController>();
             if (ctrl != null && ctrl.inputEnabled)
             {
                 float use = (Mathf.Abs(ctrl.throttle) + Mathf.Abs(ctrl.steer) > 0.05f ? 0.4f : 0f) + (ctrl.weaponHeld ? 0.6f : 0f);
@@ -522,6 +603,14 @@ public class RobotHealth : MonoBehaviour, IHittable
         smokeFx = null;
 
         ArenaFX fx = ArenaFX.Instance;
+        if (quiet)
+        {
+            // Switched off: nothing blows up at the bottom of the pit, it only smokes.
+            if (fx != null) Destroy(fx.AttachLoop(transform, transform.position + transform.up * 0.3f, false, 1.2f).gameObject, 9f);
+            if (ctrl != null) ctrl.inputEnabled = false;
+            if (OnDied != null) OnDied(this);
+            return;
+        }
         if (fx != null)
         {
             fx.Explosion(transform.position + Vector3.up * 0.3f);
@@ -539,11 +628,9 @@ public class RobotHealth : MonoBehaviour, IHittable
             visual.RipPart(point + UnityEngine.Random.insideUnitSphere, dir, fx);
             visual.RipPanel(point, dir, fx);
             visual.RipPanel(point + UnityEngine.Random.insideUnitSphere, Vector3.up, fx);
-            visual.RipRandomWheel(dir, fx);
-            visual.RipRandomWheel(dir, fx);
+            if (!config.tracked && UnityEngine.Random.value < 0.35f) visual.RipRandomWheel(dir, fx);
         }
 
-        RobotController ctrl = GetComponent<RobotController>();
         if (ctrl != null) ctrl.inputEnabled = false;
 
         if (OnDied != null) OnDied(this);

@@ -12,7 +12,7 @@ public class ArenaCamera : MonoBehaviour
     private bool init;
     private CameraView lastView;
     private Camera cam;
-    private float arenaFov, orbitAngle = 200f;
+    private float arenaFov, lens, orbitAngle = 200f;
     private RobotConfig config;
     private static float trauma;
 
@@ -126,7 +126,6 @@ public class ArenaCamera : MonoBehaviour
 
     void Arena(float dt)
     {
-        Lens(arenaFov, 0.3f);
         // Frame every robot still in the fight.
         Bounds b = new Bounds(player.position, Vector3.zero);
         foreach (RobotHealth h in RobotHealth.All) if (!h.IsDead && h.transform.position.y > -1f) b.Encapsulate(h.transform.position);
@@ -134,7 +133,17 @@ public class ArenaCamera : MonoBehaviour
         mid.y = Mathf.Clamp(mid.y, 0f, 1.5f);
         float sep = new Vector2(b.size.x, b.size.z).magnitude;
         float dist = Mathf.Clamp(7.6f + sep * 0.75f, 7.6f, 17f);
-        Vector3 want = mid + new Vector3(0f, 3.7f + sep * 0.30f, -dist);
+        float high = 3.7f + sep * 0.30f, full = Mathf.Sqrt(dist * dist + high * high);
+        Vector3 want = mid + new Vector3(0f, high, -dist);
+        // Never look through the fence. Where there is no room to stand back, the camera goes up and looks down over it,
+        // and below the lighting rig a wider lens makes up for what is still missing.
+        want.x = Mathf.Clamp(want.x, -12f, 12f);
+        want.z = Mathf.Max(want.z, Mathf.Min(-12.6f, mid.z - 1.6f));
+        float back = mid.z - want.z;
+        want.y = Mathf.Clamp(mid.y + Mathf.Sqrt(Mathf.Max(0f, full * full - back * back)), mid.y + high, 9.4f);
+        float wide = Mathf.Min(62f, 2f * Mathf.Rad2Deg * Mathf.Atan(Mathf.Tan(arenaFov * 0.5f * Mathf.Deg2Rad) * Mathf.Max(1f, full / (want - mid).magnitude)));
+        lens = init ? Mathf.Lerp(lens, wide, 1f - Mathf.Exp(-3f * dt)) : wide;
+        Lens(lens, 0.3f);
         smoothPos = init ? Vector3.Lerp(smoothPos, want, 1f - Mathf.Exp(-3f * dt)) : want;
         smoothLook = init ? Vector3.Lerp(smoothLook, mid + Vector3.up * 0.25f, 1f - Mathf.Exp(-6f * dt)) : mid;
         smoothRot = Quaternion.LookRotation(smoothLook - smoothPos);

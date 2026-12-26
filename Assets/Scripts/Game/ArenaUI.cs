@@ -17,12 +17,12 @@ public static class ArenaUI
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     static void Reset() { plate = slot = lamp = hazard = null; heavy = null; }
 
-    /// <summary>Heavy condensed lettering like the numbers on the robots.</summary>
+    /// <summary>Plain road-sign lettering that stays readable at small sizes.</summary>
     public static Font Heavy
     {
         get
         {
-            if (heavy == null) heavy = Font.CreateDynamicFontFromOSFont(new[] { "Impact", "Haettenschweiler", "Arial Black", "Arial" }, 40);
+            if (heavy == null) heavy = Font.CreateDynamicFontFromOSFont(new[] { "Bahnschrift", "Segoe UI", "Arial" }, 40);
             return heavy;
         }
     }

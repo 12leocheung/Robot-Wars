@@ -32,6 +32,24 @@ public class RobotConfig : MonoBehaviour
     public float weaponSpinSpeed = 2000f;
     public float weaponTorque = 800f;
 
+    [Header("Wheels (set by RobotBuilder)")]
+    public string wheelName = "Wheels";
+    public string wheelNote = "";
+    public float wheelWidth = 0.17f;
+    public float tyreGrip = 1f;           // friction while it holds
+    public float tyreSlideGrip = 0.78f;   // friction once it is sliding fast
+    public float tyreStiffness = 700f;    // how sharply it answers, N per m/s of slip
+    public float tyreSquash = 0.008f;     // how far it is pressed in at rest, m
+    public float tyreDamping = 1f;        // low = bouncy
+    public float wheelInertia = 0.9f;     // slow to spin up when high, kg m^2
+    public float wheelMass = 7f;
+    public float cutWear = 1f, bluntWear = 1f; // how fast blades and blows ruin it
+    public bool metalWheels;
+    public bool tracked;                // caterpillar tracks: both belts must go before it stops
+    public Vector3[] skids = new Vector3[0]; // where a two-wheeled robot slides on its nose
+    public string wheelCount = "4 WHEELS";
+    public string build = "";           // one line about the machine, for the menu and the line-up
+
     [Header("Physics (set by RobotBuilder)")]
     public float wheelRadius = 0.28f;
     public Vector3 centerOfMass = new Vector3(0f, -0.09f, 0f);
@@ -46,6 +64,9 @@ public class RobotConfig : MonoBehaviour
     [Header("Colors (used by UI)")]
     public Color primaryColor = Color.red;
     public Color accentColor = Color.yellow;
+
+    /// <summary>Damage of one perfect blow. A crusher bites again and again, so its whole grip is counted.</summary>
+    public float WeaponPunch { get { return RobotController.PunchOf(this); } }
 
     public bool IsSpinnerType()
     {

@@ -5,12 +5,13 @@ using UnityEngine;
 public class ArenaFX : MonoBehaviour
 {
     public static ArenaFX Instance { get; private set; }
+    public static bool GrindOn = true; // test switch, see FpsLog
 
     /// <summary>Remembers where one tyre last left a mark.</summary>
     public class SkidState { public bool active; public Vector3 pos, side; public float alpha; }
 
     private Material sparkMat, fireMat, smokeMat, arcMat;
-    private ParticleSystem sparkPS, emberPS, smokePS, firePS, arcPS, dustPS;
+    private ParticleSystem sparkPS, emberPS, smokePS, firePS, arcPS, dustPS, grindPS;
     private Transform floorPlane;
 
     // Light flashes are pooled.
@@ -40,10 +41,18 @@ public class ArenaFX : MonoBehaviour
         floorPlane.SetParent(transform, false);
         floorPlane.position = new Vector3(0f, 0.015f, 0f);
 
-        sparkPS = MakeBurstSystem("Sparks", sparkMat, 0.15f, 0.75f, new Vector2(3f, 15f), new Vector2(0.012f, 0.032f), 1f, 32f, 0.03f, 700);
+        sparkPS = MakeBurstSystem("Sparks", sparkMat, 0.15f, 0.75f, new Vector2(3f, 15f), new Vector2(0.012f, 0.032f), 1f, 32f, 0.03f, 1000);
         Streaks(sparkPS, 0.022f);
         Bounce(sparkPS, 0.45f);
         CoolDown(sparkPS);
+        // The rooster tail of a weapon grinding on another robot: a tight fast stream that air drag slows down.
+        grindPS = MakeBurstSystem("Grind", sparkMat, 0.2f, 0.85f, new Vector2(5f, 17f), new Vector2(0.012f, 0.028f), 1.1f, 11f, 0.02f, 2000);
+        Streaks(grindPS, 0.028f);
+        Bounce(grindPS, 0.5f);
+        CoolDown(grindPS);
+        ParticleSystem.LimitVelocityOverLifetimeModule air = grindPS.limitVelocityOverLifetime;
+        air.enabled = true;
+        air.drag = 1.1f;
         // Slower glowing steel chips that skitter across the floor.
         emberPS = MakeBurstSystem("Embers", sparkMat, 0.7f, 2.2f, new Vector2(1.5f, 7f), new Vector2(0.012f, 0.026f), 1f, 60f, 0.05f, 260);
         Streaks(emberPS, 0.012f);
@@ -167,13 +176,27 @@ public class ArenaFX : MonoBehaviour
     {
         Emit(arcPS, pos, dir, Mathf.Clamp(count / 2, 1, 12));
         Flash(pos, new Color(0.55f, 0.75f, 1f), 2f, 2.5f, 0.08f);
+        GameAudio.Play("zap", pos, Mathf.Clamp(count / 30f, 0.12f, 0.5f));
     }
 
     public void Sparks(Vector3 pos, Vector3 dir, float scale = 1f)
     {
-        Emit(sparkPS, pos, dir, Mathf.RoundToInt(Mathf.Clamp(9f * scale, 2f, 30f)));
+        Emit(sparkPS, pos, dir, Mathf.RoundToInt(Mathf.Clamp(15f * scale, 3f, 48f)));
         Emit(emberPS, pos, dir + Vector3.up * 0.5f, Mathf.RoundToInt(Mathf.Clamp(1.4f * scale, 0f, 5f)));
         Flash(pos, new Color(1f, 0.68f, 0.32f), 2.6f * scale, 4f, 0.09f);
+    }
+
+    /// <summary>Call every physics step while a weapon is pressed on metal: an unbroken stream of sparks. power is 0 to 1.</summary>
+    public void Grind(Vector3 pos, Vector3 dir, float power, float dt)
+    {
+        if (!GrindOn) return;
+        float want = Mathf.Lerp(200f, 1000f, power) * dt * Random.Range(0.6f, 1.4f);
+        int n = Mathf.FloorToInt(want + Random.value);
+        if (n <= 0) return;
+        Emit(grindPS, pos, dir, n);
+        // Some fly off to the sides.
+        if (Random.value < 0.5f) Emit(sparkPS, pos, dir + Random.insideUnitSphere * 0.8f, 1 + n / 4);
+        if (Random.value < dt * 14f) Flash(pos, new Color(1f, 0.68f, 0.32f), Mathf.Lerp(1.2f, 3f, power) * Random.Range(0.7f, 1.2f), 3.5f, 0.14f);
     }
 
     /// <summary>Thin stream of sparks from metal dragging along the floor or a wall.</summary>
@@ -187,6 +210,7 @@ public class ArenaFX : MonoBehaviour
 
     public void Explosion(Vector3 pos)
     {
+        GameAudio.Play("explosion", pos, 1f);
         Sparks(pos, Vector3.up, 3f);
         FireBurst(pos, 11);
         for (int i = 0; i < 3; i++) Emit(smokePS, pos + Random.insideUnitSphere * 0.4f, Vector3.up, 5);
@@ -240,6 +264,9 @@ public class ArenaFX : MonoBehaviour
             l.range = 5f;
             l.shadows = LightShadows.None;
             lightGo.AddComponent<FireFlicker>().power = 1.8f * scale;
+            AudioSource crackle = GameAudio.Source(go.transform, "FireSound", "fire", true);
+            crackle.volume = 0.45f * scale;
+            crackle.Play();
         }
         return ps;
     }

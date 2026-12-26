@@ -19,7 +19,7 @@ public class Geo
         bankCreated = false;
     }
 
-    static void Store(Mesh m)
+    public static void Store(Mesh m)
     {
         if (!bankCreated) { AssetDatabase.CreateAsset(m, bankPath); bankCreated = true; }
         else AssetDatabase.AddObjectToAsset(m, bankPath);
@@ -454,6 +454,61 @@ public class Geo
                 v.Add(v[ring + k]); n.Add(n[ci]); uv.Add(uv[ring + k]); col.Add(Color.white);
             }
             for (int k = 0; k < seg; k++) Tri(ci, first + k, first + k + 1);
+        }
+        return this;
+    }
+
+    // ---------- loft ----------
+    /// <summary>Smooth body drawn through cross-sections along Z. Each section is (z, half width, lowest y, highest y);
+    /// square = 2 gives an ellipse, higher values a boxier shape with round corners.</summary>
+    public Geo Loft(int seg, float square, params Vector4[] sec)
+    {
+        NewShape();
+        List<Vector4> p = new List<Vector4>();
+        for (int i = 0; i + 1 < sec.Length; i++)
+        {
+            Vector4 p0 = sec[Mathf.Max(0, i - 1)], p1 = sec[i], p2 = sec[i + 1], p3 = sec[Mathf.Min(sec.Length - 1, i + 2)];
+            for (int k = 0; k < 5; k++)
+            {
+                float t = k / 5f;
+                Vector4 q = 0.5f * (2f * p1 + (p2 - p0) * t + (2f * p0 - 5f * p1 + 4f * p2 - p3) * t * t + (3f * p1 - p0 - 3f * p2 + p3) * t * t * t);
+                q.y = Mathf.Max(0.001f, q.y);
+                if (q.w < q.z + 0.002f) q.w = q.z + 0.002f;
+                p.Add(q);
+            }
+        }
+        p.Add(sec[sec.Length - 1]);
+        int rows = p.Count, start = v.Count;
+        Vector3[,] g = new Vector3[rows, seg + 1];
+        for (int i = 0; i < rows; i++)
+            for (int k = 0; k <= seg; k++)
+            {
+                float a = k * Mathf.PI * 2f / seg, c = Mathf.Cos(a), s = Mathf.Sin(a);
+                g[i, k] = new Vector3(p[i].y * Mathf.Sign(c) * Mathf.Pow(Mathf.Abs(c), 2f / square),
+                    (p[i].z + p[i].w) * 0.5f + (p[i].w - p[i].z) * 0.5f * Mathf.Sign(s) * Mathf.Pow(Mathf.Abs(s), 2f / square), p[i].x);
+            }
+        for (int i = 0; i < rows; i++)
+            for (int k = 0; k <= seg; k++)
+            {
+                Vector3 around = g[i, (k + 1) % seg] - g[i, (k + seg - 1) % seg], along = g[Mathf.Min(rows - 1, i + 1), k] - g[Mathf.Max(0, i - 1), k];
+                Vector3 nr = Vector3.Cross(around, along).normalized;
+                Vector3 mid = new Vector3(0f, (p[i].z + p[i].w) * 0.5f, p[i].x);
+                if (Vector3.Dot(nr, g[i, k] - mid) < 0f) nr = -nr;
+                V(g[i, k], nr, 0.05f, nr);
+            }
+        for (int i = 0; i + 1 < rows; i++)
+            for (int k = 0; k < seg; k++)
+            {
+                int s = start + i * (seg + 1) + k;
+                Quad(s, s + 1, s + seg + 2, s + seg + 1);
+            }
+        for (int e = 0; e < 2; e++)
+        {
+            int row = e == 0 ? 0 : rows - 1, first = v.Count;
+            Vector3 cn = new Vector3(0f, 0f, (e == 0 ? -1f : 1f) * Mathf.Sign(p[rows - 1].x - p[0].x));
+            V(new Vector3(0f, (p[row].z + p[row].w) * 0.5f, p[row].x), cn, 0f, cn);
+            for (int k = 0; k <= seg; k++) V(g[row, k], cn, 0.3f, cn);
+            for (int k = 0; k < seg; k++) Tri(first, first + 1 + k, first + 2 + k);
         }
         return this;
     }

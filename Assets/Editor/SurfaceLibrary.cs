@@ -178,6 +178,28 @@ public static class SurfaceLibrary
         return m;
     }
 
+    /// <summary>Printed boards, labels and name decals, all from one texture sheet.</summary>
+    public static Material Printed()
+    {
+        const string path = Dir + "/Electronics.png";
+        TextureImporter ti = (TextureImporter)AssetImporter.GetAtPath(path);
+        if (ti != null && (ti.anisoLevel != 8 || !ti.alphaIsTransparency || ti.maxTextureSize != 2048))
+        {
+            ti.anisoLevel = 8; ti.alphaIsTransparency = true; ti.maxTextureSize = 2048; ti.mipMapsPreserveCoverage = true; ti.wrapMode = TextureWrapMode.Clamp;
+            ti.textureCompression = TextureImporterCompression.CompressedHQ;
+            ti.SaveAndReimport();
+        }
+        Material m = Get(MatDir + "/Printed.mat", Shader.Find("Universal Render Pipeline/Lit"));
+        m.SetTexture("_BaseMap", AssetDatabase.LoadAssetAtPath<Texture2D>(path));
+        m.SetFloat("_Smoothness", 0.5f); m.SetFloat("_Metallic", 0f);
+        m.SetFloat("_AlphaClip", 1f); m.SetFloat("_Cutoff", 0.5f);
+        m.EnableKeyword("_ALPHATEST_ON");
+        m.SetOverrideTag("RenderType", "TransparentCutout");
+        m.renderQueue = 2450;
+        EditorUtility.SetDirty(m);
+        return m;
+    }
+
     // ---------- particles ----------
     public static void BuildParticles()
     {

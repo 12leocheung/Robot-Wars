@@ -1,6 +1,7 @@
 using UnityEngine;
 
-/// <summary>Computer driver: picks a target, drives at it, spins its weapon up before going in, and fires in range. Works for any number of robots.</summary>
+/// <summary>Computer driver: picks a target, drives at it, keeps away until its spinner is up to speed, and fires in range. When it is stuck it
+/// tries one way out after another. Works for any number of robots.</summary>
 public class RobotBrain : MonoBehaviour
 {
     [HideInInspector] public RobotController controller;
@@ -16,9 +17,138 @@ public class RobotBrain : MonoBehaviour
     private float hesitateCooldown;
 
     private float retargetTimer;
-    private float spinUpCooldown;
     private float rightTimer;
     private RobotHealth self;
+
+    // Getting away when nothing moves any more.
+    private Vector3 anchor, anchorNose;
+    private float anchorTime, escapeTimer, escapeAgain;
+    private int escapePlan;
+    private Vector3 escapeDir;
+    private RobotHealth avoid;
+    private float avoidUntil;
+
+    // Staying clear while the weapon spins up.
+    private float dodgeTime, dodgeThink;
+    private Vector3 dodgeDir;
+
+    /// <summary>What the driver is doing now (for tests).</summary>
+    public string Mood { get; private set; }
+
+    /// <summary>The most open way out from here: far from walls, robots, house robots and the pit.</summary>
+    Vector3 OpenWay(float reach)
+    {
+        Vector3 best = transform.forward;
+        float top = float.MinValue, turn = Random.Range(0f, 30f);
+        Vector3 from = transform.position; from.y = 0.3f;
+        for (int i = 0; i < 12; i++)
+        {
+            Vector3 d = Quaternion.Euler(0f, turn + i * 30f, 0f) * Vector3.forward, end = from + d * reach, inward;
+            float score = Mathf.Min(RobotController.WallProximity(end, out inward), 3f) * 1.4f;
+            foreach (RobotHealth h in RobotHealth.All)
+                if (h != self) score += Mathf.Min(Vector3.Distance(h.transform.position, end), 5f) * (h.IsDead ? 0.2f : 0.7f);
+            foreach (HouseRobot h in Houses()) if (h != null) score += Mathf.Min(Vector3.Distance(h.transform.position, end), 4.5f) * 0.6f;
+            if (ArenaHazards.PitOpen) score += Mathf.Min(Vector3.Distance(ArenaHazards.PitCenter, end), 4f) * 1.2f;
+            RaycastHit hit;
+            if (Physics.Raycast(from + d * 1.25f, d, out hit, reach - 1.25f, ~0, QueryTriggerInteraction.Ignore) && hit.normal.y < 0.5f) score -= 4f;
+            if (score > top) { top = score; best = d; }
+        }
+        return best;
+    }
+
+    private static HouseRobot[] houses;
+    static HouseRobot[] Houses()
+    {
+        if (houses == null || houses.Length == 0 || houses[0] == null) houses = FindObjectsByType<HouseRobot>();
+        return houses;
+    }
+
+    /// <summary>Drives towards a direction, backwards when that is quicker (the weapon then still faces the others).</summary>
+    void Head(Vector3 dir, float power)
+    {
+        float a = Vector3.SignedAngle(Vector3.ProjectOnPlane(transform.forward, Vector3.up), dir, Vector3.up);
+        bool back = Mathf.Abs(a) > 105f;
+        if (back) a = Mathf.DeltaAngle(180f, a);
+        controller.throttle = (back ? -power : power) * Mathf.Clamp(1.2f - Mathf.Abs(a) / 75f, 0.15f, 1f);
+        controller.steer = Mathf.Clamp(a / 35f, -1f, 1f);
+    }
+
+    /// <summary>Has not got anywhere for a while: try the next plan, each a little wilder than the last.</summary>
+    bool Escape(float dt)
+    {
+        Vector3 p = transform.position;
+        if ((p - anchor).sqrMagnitude > 0.7f * 0.7f || Vector3.Angle(transform.forward, anchorNose) > 110f || controller.Gripping || Time.time < controller.HeldUntil)
+        {
+            anchor = p; anchorNose = transform.forward; anchorTime = 0f;
+            if (escapeAgain <= 0f) escapePlan = 0;
+        }
+        else anchorTime += dt;
+        if (escapeAgain > 0f) escapeAgain -= dt;
+        if (escapeTimer <= 0f)
+        {
+            if (anchorTime < (escapePlan == 0 ? 1.8f : 0.9f)) return false;
+            escapePlan++;
+            escapeTimer = Random.Range(1f, 1.5f);
+            escapeAgain = 6f;
+            anchorTime = 0f;
+            escapeDir = OpenWay(3.2f);
+            if (escapePlan >= 2 && target != null)
+            {
+                // This opponent leads nowhere: leave it alone for a while.
+                avoid = target.GetComponent<RobotHealth>(); avoidUntil = Time.time + 6f;
+                retargetTimer = 0f;
+            }
+        }
+        escapeTimer -= dt;
+        float beat = Mathf.Sin(Time.time * 7f);
+        switch ((escapePlan - 1) % 4)
+        {
+            case 0: Head(escapeDir, 1f); break;                                                        // towards open floor
+            case 1: controller.throttle = -1f; controller.steer = Vector3.Dot(escapeDir, transform.right) > 0f ? -0.8f : 0.8f; break; // reverse out in a curve
+            case 2: controller.throttle = beat > 0f ? 1f : -1f; controller.steer = beat > 0f ? 0.7f : -0.7f; break; // rock it loose
+            default: controller.throttle = 0.2f; controller.steer = Mathf.Sin(Time.time * 1.7f) > 0f ? 1f : -1f; break; // spin on the spot
+        }
+        // The weapon can free it too: a flipper pushes off, a hammer kicks, a spinner chews through.
+        bool arm = !controller.config.IsSpinnerType();
+        controller.weaponHeld = arm ? escapePlan >= 2 && Mathf.Repeat(Time.time, 1.6f) < 0.3f : true;
+        Mood = "escape " + escapePlan;
+        return true;
+    }
+
+    /// <summary>A spinner that is not up to speed is easy prey: keep away from everybody until it is.</summary>
+    bool SpinUp(float dt, float dist)
+    {
+        bool spinner = controller.config.IsSpinnerType() && self != null && !self.WeaponLost;
+        float speed = controller.WeaponSpeedDeg / Mathf.Max(1f, controller.config.weaponSpinSpeed);
+        float ready = MatchSettings.Level == Difficulty.Easy ? 0.35f : (MatchSettings.Level == Difficulty.Hard ? 0.7f : 0.55f);
+        if (!spinner || speed > ready || transform.up.y < 0f) { dodgeTime = Mathf.Max(0f, dodgeTime - dt * 2f); return false; }
+        // Not for ever: a weapon that will not spin up has to go in slow.
+        if (dodgeTime > 7f) { if (speed < ready * 0.5f) return false; dodgeTime = 3f; }
+        dodgeTime += dt;
+        controller.weaponHeld = true;
+        if (dist > 6f) { anchorTime = 0f; controller.throttle = 0f; controller.steer = Mathf.Clamp(Vector3.SignedAngle(transform.forward, target.position - transform.position, Vector3.up) / 60f, -0.6f, 0.6f); Mood = "spin up"; return true; }
+        if ((dodgeThink -= dt) <= 0f) { dodgeThink = 0.5f; dodgeDir = OpenWay(3.6f); }
+        Head(dodgeDir, 0.95f * Speed);
+        Mood = "dodge";
+        return true;
+    }
+
+    /// <summary>Goes round the house robots, unless one is what it is after.</summary>
+    void AvoidHouses(Vector3 fwd, ref float throttle, ref float steer)
+    {
+        foreach (HouseRobot h in Houses())
+        {
+            if (h == null) continue;
+            Vector3 to = h.transform.position - transform.position; to.y = 0f;
+            float d = to.magnitude;
+            if (d > 3.6f || d < 0.01f) continue;
+            bool after = h.Grudge == self && !h.IsDead;
+            if (!after && Vector3.Dot(fwd, to / d) < 0.1f) continue;
+            float a = Vector3.SignedAngle(fwd, -to / d, Vector3.up);
+            steer = Mathf.Clamp(a / 40f, -1f, 1f);
+            throttle = Mathf.Abs(a) < 80f ? 1f : (d < 2.6f ? -0.8f : 0.3f);
+        }
+    }
 
     float Speed { get { return MatchSettings.Level == Difficulty.Easy ? 0.68f : (MatchSettings.Level == Difficulty.Hard ? 1f : 0.88f); } }
 
@@ -33,6 +163,8 @@ public class RobotBrain : MonoBehaviour
             if (h == self || h.IsDead) continue;
             float d = Vector3.Distance(h.transform.position, transform.position);
             if (self != null && self.LastAttacker == h && Time.time - self.LastAttackedAt < 6f) d *= 0.6f;
+            if (h == avoid && Time.time < avoidUntil) d += 20f;
+            if (h.transform.position.y < -0.3f) continue;
             if (h.transform == target) d *= 0.8f; // do not dither between two targets
             if (d < best) { best = d; pick = h.transform; }
         }
@@ -74,7 +206,8 @@ public class RobotBrain : MonoBehaviour
         retargetTimer -= Time.deltaTime;
         RobotHealth th = target != null ? target.GetComponent<RobotHealth>() : null;
         if (retargetTimer <= 0f || th == null || th.IsDead) PickTarget();
-        if (controller.NeedsRighting) { DriveUpright(); return; }
+        // Tall wheels may still reach the floor upside down, but the weapon is useless there, so turn over if possible.
+        if (controller.NeedsRighting || (controller.CanSelfRight && controller.transform.up.y < -0.5f)) { { Mood = "upright"; DriveUpright(); anchorTime = 0f; return; } }
         rightTimer = 0f;
         if (target == null) { controller.throttle = controller.steer = 0f; controller.weaponHeld = false; return; }
 
@@ -83,6 +216,9 @@ public class RobotBrain : MonoBehaviour
         float dist = to.magnitude;
         Vector3 dir = to.sqrMagnitude > 0.001f ? to.normalized : transform.forward;
         float angle = Vector3.SignedAngle(transform.forward, dir, Vector3.up);
+
+        if (Escape(Time.deltaTime) || SpinUp(Time.deltaTime, dist)) { PitGuard(); return; }
+        Mood = "attack";
 
         Vector3 inwardSelf, inwardTarget;
         float playerWall = RobotController.WallProximity(target.position, out inwardTarget);
@@ -170,8 +306,8 @@ public class RobotBrain : MonoBehaviour
         }
         else if (controller.Gripping)
         {
-            // Holding on with the beak: push gently.
-            throttle = 0.3f;
+            // Beak in the other robot: drag it along backwards.
+            throttle = -0.55f;
             steer = 0f;
         }
         else if (dist < 1.25f)
@@ -194,15 +330,6 @@ public class RobotBrain : MonoBehaviour
             if (dist < 5f) steer += sideDir * 0.3f;
         }
 
-        // A spinner that has just hit something backs off until its weapon is up to speed again.
-        bool spinner = controller.config != null && controller.config.IsSpinnerType();
-        spinUpCooldown -= Time.deltaTime;
-        if (spinner && reverseTimer <= 0f && spinUpCooldown <= 0f && dist < 3f && selfWall > 2.2f && MatchSettings.Level != Difficulty.Easy
-            && controller.WeaponSpeedDeg < controller.config.weaponSpinSpeed * 0.4f)
-        {
-            reverseTimer = Random.Range(0.6f, 1.0f);
-            spinUpCooldown = Random.Range(2.5f, 4f);
-        }
         if (reverseTimer <= 0f) AvoidPosts(fwd, dist, ref throttle, ref steer);
         throttle *= Speed;
 
@@ -219,20 +346,7 @@ public class RobotBrain : MonoBehaviour
         // Slight steering wobble so the AI is not a laser-accurate driver.
         steer += Mathf.Sin(Time.time * 2.1f + sideDir * 3f) * 0.1f;
 
-        // Steer clear of the open pit.
-        if (ArenaHazards.PitOpen)
-        {
-            Vector3 toPit = ArenaHazards.PitCenter - transform.position;
-            toPit.y = 0f;
-            float pd = toPit.magnitude;
-            if (pd < 3.4f && pd > 0.01f && Vector3.Dot(fwd, toPit / pd) > 0.05f)
-            {
-                float awayAng = Vector3.SignedAngle(fwd, -toPit / pd, Vector3.up);
-                steer = Mathf.Clamp(awayAng / 35f, -1f, 1f);
-                throttle = Mathf.Min(throttle, 0.4f);
-            }
-        }
-
+        AvoidHouses(fwd, ref throttle, ref steer);
         if (reverseTimer <= 0f)
         {
             if (Mathf.Abs(throttle) > 0.2f && speed < 0.9f)
@@ -253,17 +367,39 @@ public class RobotBrain : MonoBehaviour
         controller.throttle = throttle;
         controller.steer = Mathf.Clamp(steer, -1f, 1f);
 
-        if (controller.config != null && controller.config.IsSpinnerType())
+        PitGuard();
+
+        if (controller.config.IsSpinnerType())
         {
             // Spinners: start the weapon when close and keep it running for a few seconds.
             if (dist < 6.5f || reverseTimer > 0f) weaponTimer = 3f;
             else weaponTimer -= Time.deltaTime;
-            controller.weaponHeld = weaponTimer > 0f;
+            // Upside down the weapon throws its own robot about, so it only runs for an attack.
+            controller.weaponHeld = weaponTimer > 0f && (transform.up.y > 0f || dist < 3f);
         }
         else
         {
             // Arms fire when the target is in front and in reach, not at thin air.
-            controller.weaponHeld = controller.Gripping || (dist < 2.7f && Mathf.Abs(angle) < 40f);
+            bool claw = controller.config.weaponType == WeaponType.Crusher;
+            controller.weaponHeld = controller.Gripping || (dist < (claw ? 2.35f : 2.7f) && Mathf.Abs(angle) < (claw ? 26f : 40f));
         }
+    }
+
+    /// <summary>Steers clear of the open pit, forwards and backwards.</summary>
+    void PitGuard()
+    {
+        if (!ArenaHazards.PitOpen) return;
+        Vector3 to = ArenaHazards.PitCenter - transform.position; to.y = 0f;
+        float d = to.magnitude;
+        if (d > 3.4f || d < 0.01f) return;
+        Vector3 fwd = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
+        float ahead = Vector3.Dot(fwd, to / d);
+        if (ahead * controller.throttle <= 0.05f && d > 2.4f) return;
+        if (ahead > 0f)
+        {
+            controller.throttle = d < 2.6f ? -0.9f : Mathf.Min(controller.throttle, 0.3f);
+            controller.steer = Mathf.Clamp(Vector3.SignedAngle(fwd, -to / d, Vector3.up) / 35f, -1f, 1f);
+        }
+        else controller.throttle = 0.9f;
     }
 }

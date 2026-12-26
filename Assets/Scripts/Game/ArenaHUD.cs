@@ -18,14 +18,15 @@ public class ArenaHUD : MonoBehaviour
     // ---- Damage diagram ----
     private GameObject damagePanel;
     private bool damageShown;
-    private Image batteryImg, engineImg, boardImg;
-    private Image[] panelImgs;
-    private Image[] wheelImgs;
+    private RobotDiagram diagram;
+    private Text[] tags;
+    private static readonly string[] TagParts = { "Motherboard", "Battery", "Engine" };
     private Image[] rowSwatch;
     private Text[] rowText;
     private static readonly string[] PanelNames = { "Panel_SideL", "Panel_SideR", "Panel_Rear", "Panel_TopL", "Panel_TopR" };
-    private static readonly string[] WheelNames = { "Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR" };
-    private static readonly string[] RowNames = { "ARMOUR", "WHEELS", "MOTOR", "BATTERY", "BOARD" };
+    private static readonly string[] WheelNames = { "Wheel_FL", "Wheel_FR", "Wheel_ML", "Wheel_MR", "Wheel_RL", "Wheel_RR" };
+    private readonly List<string> wheelsFitted = new List<string>();
+    private static readonly string[] RowNames = { "ARMOUR", "WEAPON", "WHEELS", "MOTOR", "BATTERY", "BOARD" };
     private const int StOk = 0, StMild = 1, StSerious = 2, StGone = 3;
 
     static readonly Vector2 TopLeft = new Vector2(0f, 1f), TopRight = new Vector2(1f, 1f), Top = new Vector2(0.5f, 1f), Bottom = new Vector2(0.5f, 0f), Mid = new Vector2(0.5f, 0.5f);
@@ -35,7 +36,9 @@ public class ArenaHUD : MonoBehaviour
         game = owner;
         playerHealth = player.health;
         playerVisual = player.go.GetComponent<RobotDamageVisual>();
-        Transform root = ArenaUI.MakeCanvas("HUD Canvas", transform, 5).transform;
+        foreach (string w in WheelNames) if (playerVisual.HasWheel(w)) wheelsFitted.Add(w);
+        canvas = ArenaUI.MakeCanvas("HUD Canvas", transform, 5);
+        Transform root = canvas.transform;
 
         AddBadge(root, player, TopLeft, new Vector2(24f, -20f), true);
         bool duel = fighters.Count == 2;
@@ -75,8 +78,12 @@ public class ArenaHUD : MonoBehaviour
         hint = ArenaUI.Label("Hint", root, Bottom, Bottom, new Vector2(0f, 20f), new Vector2(1600f, 34f), 22, TextAnchor.MiddleCenter, new Color(1f, 1f, 1f, 0.75f),
             "WASD: DRIVE     " + fire + "     C: CAMERA     TAB: STATS     ESC: MENU");
 
-        BuildDamageDiagram(root, player.health.config);
+        BuildDamageDiagram(root, player.go.transform);
     }
+
+    private Canvas canvas;
+
+    public void SetVisible(bool on) { canvas.enabled = on; }
 
     void AddBadge(Transform root, ArenaGame.Fighter f, Vector2 corner, Vector2 pos, bool big)
     {
@@ -167,23 +174,16 @@ public class ArenaHUD : MonoBehaviour
     // Damage diagram
     // ------------------------------------------------------------------
 
-    void BuildDamageDiagram(Transform root, RobotConfig cfg)
+    void BuildDamageDiagram(Transform root, Transform robot)
     {
         Sprite round = MakeRoundedSprite(10, 0);
-        Sprite ring = MakeRoundedSprite(10, 3);
 
-        float W = cfg != null && cfg.bodyWidth > 0.1f ? cfg.bodyWidth : 1.8f;
-        float L = cfg != null && cfg.bodyLength > 0.1f ? cfg.bodyLength : 2.5f;
-        Color tint = cfg != null ? cfg.primaryColor : new Color(0.4f, 0.6f, 0.9f);
-        Color accent = cfg != null ? cfg.accentColor : new Color(0.95f, 0.75f, 0.2f);
-
-        Image panelBg = ArenaUI.Pic("DamagePanel", root, TopLeft, TopLeft, new Vector2(24f, -152f), new Vector2(420f, 762f), ArenaUI.Plate, new Color(0.24f, 0.25f, 0.27f, 0.93f));
+        Image panelBg = ArenaUI.Pic("DamagePanel", root, TopLeft, TopLeft, new Vector2(24f, -152f), new Vector2(420f, 784f), ArenaUI.Plate, new Color(0.24f, 0.25f, 0.27f, 0.93f));
         panelBg.rectTransform.localScale = Vector3.one * 0.86f;
         damagePanel = panelBg.gameObject;
         Transform panel = panelBg.transform;
 
         Text title = MakeText("DamageTitle", panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(40f, -10f), new Vector2(300f, 30f), 24, TextAnchor.MiddleLeft, Color.white);
-        title.fontStyle = FontStyle.Bold;
         title.text = "ROBOT CONDITION";
         Text hold = MakeText("DamageHold", panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-40f, -14f), new Vector2(150f, 22f), 15, TextAnchor.MiddleRight, new Color(1f, 1f, 1f, 0.55f));
         hold.text = "TAB";
@@ -191,73 +191,20 @@ public class ArenaHUD : MonoBehaviour
         // Legend swatches.
         MakeLegendItem(panel, "MILD", new Vector2(40f, -44f), new Color(1f, 0.82f, 0.15f, 1f), round);
         MakeLegendItem(panel, "SERIOUS", new Vector2(130f, -44f), new Color(0.95f, 0.2f, 0.12f, 1f), round);
-        MakeLegendItem(panel, "TORN OFF", new Vector2(246f, -44f), new Color(0.2f, 0.2f, 0.24f, 1f), round);
+        MakeLegendItem(panel, "TORN OFF", new Vector2(246f, -44f), new Color(0.72f, 0.3f, 0.27f, 1f), round);
 
-        // Diagram container, top-down view: robot nose points up.
-        GameObject dgo = new GameObject("RobotDiagram", typeof(RectTransform));
-        dgo.transform.SetParent(panel, false);
-        RectTransform drt = dgo.GetComponent<RectTransform>();
-        drt.anchorMin = new Vector2(0.5f, 1f);
-        drt.anchorMax = new Vector2(0.5f, 1f);
-        drt.pivot = new Vector2(0.5f, 1f);
-        drt.anchoredPosition = new Vector2(0f, -70f);
-        drt.sizeDelta = new Vector2(400f, 500f);
-        Transform d = dgo.transform;
-        float s = 122f;
-
-        // Translucent hull silhouette with an accent outline.
-        Color hull = Color.Lerp(tint, Color.white, 0.3f);
-        hull.a = 0.26f;
-        Image hullRing = MakeBlock("HullRing", d, Vector2.zero, new Vector2(W * s + 12f, L * s + 12f), new Color(accent.r, accent.g, accent.b, 0.55f), ring);
-        MakeBlock("Hull", d, Vector2.zero, new Vector2(W * s, L * s), hull, round);
-
-        // Weapon at the front.
-        Color wc = new Color(accent.r, accent.g, accent.b, 0.8f);
-        if (cfg != null && cfg.IsSpinnerType())
-            MakeBlock("Weapon", d, new Vector2(0f, (L * 0.5f + 0.11f) * s), new Vector2(W * 1.08f * s, 0.24f * s), wc, round);
-        else
-            MakeBlock("Weapon", d, new Vector2(0f, (L * 0.5f + 0.2f) * s), new Vector2(W * 0.62f * s, 0.42f * s), wc, round);
-
-        // Armour panels (shaded by state).
-        panelImgs = new Image[PanelNames.Length];
-        Vector2[] pPos = {
-            new Vector2(-(W * 0.5f + 0.02f), -L * 0.08f),
-            new Vector2(W * 0.5f + 0.02f, -L * 0.08f),
-            new Vector2(0f, -(L * 0.5f + 0.03f)),
-            new Vector2(-W * 0.26f, L * 0.36f),
-            new Vector2(W * 0.26f, L * 0.36f)
-        };
-        Vector2[] pSize = {
-            new Vector2(0.11f, L * 0.5f),
-            new Vector2(0.11f, L * 0.5f),
-            new Vector2(W * 0.8f, 0.11f),
-            new Vector2(W * 0.4f, L * 0.2f),
-            new Vector2(W * 0.4f, L * 0.2f)
-        };
-        for (int i = 0; i < PanelNames.Length; i++)
+        // The robot itself, seen through its own shell; its nose points up.
+        RectTransform pic = ArenaUI.Rect("RobotDiagram", panel, Top, Top, new Vector2(0f, -70f), new Vector2(396f, 505f));
+        pic.gameObject.AddComponent<RawImage>().raycastTarget = false;
+        diagram = pic.gameObject.AddComponent<RobotDiagram>();
+        diagram.Init(robot);
+        string[] words = { "BOARD", "BATTERY", "MOTOR" };
+        tags = new Text[words.Length];
+        for (int i = 0; i < words.Length; i++)
         {
-            panelImgs[i] = MakeBlock(PanelNames[i], d, pPos[i] * s, pSize[i] * s, DmgColor(StOk), round);
-        }
-
-        // Internal parts: motor (engine), battery, circuit board.
-        engineImg = MakeBlock("Engine", d, new Vector2(0f, -L * 0.34f) * s, new Vector2(W * 0.5f, L * 0.24f) * s, DmgColor(StOk), round);
-        AddBlockLabel(engineImg.transform, "MOTOR", 12);
-        batteryImg = MakeBlock("Battery", d, new Vector2(0f, -L * 0.10f) * s, new Vector2(W * 0.55f, L * 0.24f) * s, DmgColor(StOk), round);
-        AddBlockLabel(batteryImg.transform, "BATTERY", 12);
-        boardImg = MakeBlock("Board", d, new Vector2(0f, L * 0.10f) * s, new Vector2(W * 0.4f, L * 0.17f) * s, DmgColor(StOk), round);
-        AddBlockLabel(boardImg.transform, "BOARD", 11);
-
-        // Wheels.
-        wheelImgs = new Image[WheelNames.Length];
-        Vector2[] wPos = {
-            new Vector2(-(W * 0.5f + 0.13f), (L * 0.5f - 0.42f)),
-            new Vector2(W * 0.5f + 0.13f, (L * 0.5f - 0.42f)),
-            new Vector2(-(W * 0.5f + 0.13f), -(L * 0.5f - 0.42f)),
-            new Vector2(W * 0.5f + 0.13f, -(L * 0.5f - 0.42f))
-        };
-        for (int i = 0; i < WheelNames.Length; i++)
-        {
-            wheelImgs[i] = MakeBlock(WheelNames[i], d, wPos[i] * s, new Vector2(0.25f, 0.8f) * s, DmgColor(StOk), round);
+            tags[i] = ArenaUI.Label("Tag_" + words[i], pic, Vector2.zero, Mid, Vector2.zero, new Vector2(90f, 18f), 13, TextAnchor.MiddleCenter, Color.white, words[i]);
+            Outline edge = tags[i].gameObject.AddComponent<Outline>();
+            edge.effectColor = new Color(0f, 0f, 0f, 0.85f);
         }
 
         // State rows under the diagram.
@@ -265,7 +212,7 @@ public class ArenaHUD : MonoBehaviour
         rowText = new Text[RowNames.Length];
         for (int i = 0; i < RowNames.Length; i++)
         {
-            float y = -588f - i * 29f;
+            float y = -582f - i * 28f;
             rowSwatch[i] = MakeImage("RowSwatch_" + RowNames[i], panel, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(42f, y), new Vector2(13f, 13f), DmgColor(StOk));
             rowSwatch[i].sprite = round;
             rowSwatch[i].type = Image.Type.Sliced;
@@ -283,35 +230,23 @@ public class ArenaHUD : MonoBehaviour
         MakeText("LegendText_" + label, panel, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(pos.x + 19f, pos.y + 2f), new Vector2(90f, 20f), 12, TextAnchor.MiddleLeft, new Color(1f, 1f, 1f, 0.72f)).text = label;
     }
 
-    void AddBlockLabel(Transform parent, string label, int size)
-    {
-        GameObject go = new GameObject("Label", typeof(RectTransform));
-        go.transform.SetParent(parent, false);
-        RectTransform rt = go.GetComponent<RectTransform>();
-        rt.anchorMin = Vector2.zero;
-        rt.anchorMax = Vector2.one;
-        rt.offsetMin = Vector2.zero;
-        rt.offsetMax = Vector2.zero;
-        Text txt = go.AddComponent<Text>();
-        txt.font = ArenaUI.Heavy;
-        txt.fontSize = size;
-        txt.alignment = TextAnchor.MiddleCenter;
-        txt.color = new Color(1f, 1f, 1f, 0.92f);
-        txt.raycastTarget = false;
-        txt.horizontalOverflow = HorizontalWrapMode.Overflow;
-        txt.verticalOverflow = VerticalWrapMode.Overflow;
-        txt.text = label;
-    }
-
     static Color DmgColor(int state)
     {
         switch (state)
         {
             case StMild: return new Color(1f, 0.82f, 0.15f, 0.92f);
             case StSerious: return new Color(0.95f, 0.2f, 0.12f, 0.94f);
-            case StGone: return new Color(0.1f, 0.1f, 0.13f, 0.65f);
+            case StGone: return new Color(0.72f, 0.3f, 0.27f, 0.65f);
             default: return new Color(0.72f, 0.82f, 0.9f, 0.42f);
         }
+    }
+
+    /// <summary>Colour washed over a part of the diagram. An undamaged part keeps its own paint.</summary>
+    static Color Tint(int state)
+    {
+        if (state == StMild) return new Color(1f, 0.75f, 0.1f, 0.5f);
+        if (state == StSerious) return new Color(1f, 0.1f, 0.05f, 0.62f + 0.18f * Mathf.Sin(Time.unscaledTime * 6f));
+        return Color.clear;
     }
 
     static string StateWord(int state)
@@ -346,7 +281,7 @@ public class ArenaHUD : MonoBehaviour
         else if (attached >= total - 1 && hp > 0.5f) armourState = StMild;
         else armourState = StSerious;
 
-        for (int i = 0; i < panelImgs.Length; i++)
+        for (int i = 0; i < PanelNames.Length; i++)
         {
             bool on = playerVisual == null || playerVisual.HasPanel(PanelNames[i]);
             int st;
@@ -354,23 +289,34 @@ public class ArenaHUD : MonoBehaviour
             else if (hp < 0.5f || attached <= total - 2) st = StSerious;
             else if (hp < 0.82f || attached < total) st = StMild;
             else st = StOk;
-            if (panelImgs[i] != null) panelImgs[i].color = DmgColor(st);
+            diagram.SetDamage(PanelNames[i], Tint(st));
         }
 
         // Wheels.
         int wheelWorst = StOk;
-        for (int i = 0; i < wheelImgs.Length; i++)
+        bool tracked = playerHealth.config.tracked;
+        for (int i = 0; i < wheelsFitted.Count; i++)
         {
-            bool on = playerVisual == null || playerVisual.HasWheel(WheelNames[i]);
-            float f = playerHealth.WheelFraction(WheelNames[i]);
+            string wheel = wheelsFitted[i];
+            float f = playerHealth.WheelFraction(wheel);
+            bool on = playerVisual.HasWheel(wheel) && !(tracked && f <= 0f);
             int st;
             if (!on) st = StGone;
             else if (f < 0.35f) st = StSerious;
             else if (f < 0.7f) st = StMild;
             else st = StOk;
             if (st > wheelWorst) wheelWorst = st;
-            if (wheelImgs[i] != null) wheelImgs[i].color = DmgColor(st);
+            diagram.SetDamage(wheel, Tint(st == StGone && tracked ? StSerious : st));
+            if (tracked) diagram.SetDamage("Track_" + wheel[wheel.Length - 1], Tint(st));
         }
+
+        // Weapon.
+        int weaponState;
+        if (playerHealth.WeaponLost) weaponState = StGone;
+        else if (playerHealth.WeaponFraction < 0.4f) weaponState = StSerious;
+        else if (playerHealth.WeaponFraction < 0.95f) weaponState = StMild;
+        else weaponState = StOk;
+        diagram.SetDamage("Weapon", Tint(weaponState == StGone ? StSerious : weaponState));
 
         // Motor (engine).
         int motorState;
@@ -378,7 +324,7 @@ public class ArenaHUD : MonoBehaviour
         else if (playerHealth.EngineDamaged || playerHealth.EngineFraction < 0.45f) motorState = StSerious;
         else if (playerHealth.EngineFraction < 0.75f) motorState = StMild;
         else motorState = StOk;
-        if (engineImg != null) engineImg.color = DmgColor(motorState);
+        diagram.SetDamage("Engine", Tint(motorState));
 
         // Battery.
         int battState;
@@ -386,7 +332,7 @@ public class ArenaHUD : MonoBehaviour
         else if (playerHealth.BatteryFraction < 0.35f) battState = StSerious;
         else if (playerHealth.BatteryFraction < 0.7f) battState = StMild;
         else battState = StOk;
-        if (batteryImg != null) batteryImg.color = DmgColor(battState);
+        diagram.SetDamage("Battery", Tint(battState));
 
         // Circuit board.
         int boardState;
@@ -394,15 +340,27 @@ public class ArenaHUD : MonoBehaviour
         else if (playerHealth.MotherboardDamaged || playerHealth.MotherboardFraction < 0.45f) boardState = StSerious;
         else if (playerHealth.MotherboardFraction < 0.8f) boardState = StMild;
         else boardState = StOk;
-        if (boardImg != null) boardImg.color = DmgColor(boardState);
+        diagram.SetDamage("Motherboard", Tint(boardState));
 
-        int[] states = { armourState, wheelWorst, motorState, battState, boardState };
+        // The names stay on their parts while the picture sways.
+        int[] tagState = { boardState, battState, motorState };
+        for (int i = 0; i < tags.Length; i++)
+        {
+            tags[i].rectTransform.anchoredPosition = Vector2.Scale(diagram.Place(TagParts[i]), ((RectTransform)diagram.transform).sizeDelta);
+            tags[i].color = tagState[i] == StOk ? Color.white : SwatchColor(tagState[i] == StGone ? StSerious : tagState[i]);
+        }
+
+        int[] states = { armourState, weaponState, wheelWorst, motorState, battState, boardState };
         for (int i = 0; i < states.Length; i++)
         {
             if (rowSwatch != null && rowSwatch[i] != null) rowSwatch[i].color = SwatchColor(states[i]);
             if (rowText != null && rowText[i] != null)
             {
-                rowText[i].text = RowNames[i] + "     " + StateWord(states[i]);
+                string word = StateWord(states[i]);
+                if (i == 1) word = playerHealth.WeaponLost ? "DESTROYED" : Mathf.CeilToInt(playerHealth.WeaponFraction * 100f) + "%  " + (states[i] == StOk && hp <= RobotHealth.WeaponExposedAt ? "EXPOSED" : word);
+                else if (i == 2 && wheelWorst == StOk && wheelsFitted.Exists(w => playerVisual.GuardFor(w) == null)) word = "GUARD LOST";
+                else if (i == 2 && tracked && wheelWorst == StGone) word = "TRACK THROWN";
+                rowText[i].text = RowNames[i] + "     " + word;
                 rowText[i].color = states[i] == StOk ? new Color(1f, 1f, 1f, 0.85f) : SwatchColor(states[i]);
             }
         }
@@ -474,17 +432,6 @@ public class ArenaHUD : MonoBehaviour
         t.Apply();
         Vector4 border = new Vector4(radius + 2, radius + 2, radius + 2, radius + 2);
         return Sprite.Create(t, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, border);
-    }
-
-    Image MakeBlock(string name, Transform parent, Vector2 pos, Vector2 size, Color color, Sprite sprite)
-    {
-        Image img = MakeImage(name, parent, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), pos, size, color);
-        if (sprite != null)
-        {
-            img.sprite = sprite;
-            img.type = Image.Type.Sliced;
-        }
-        return img;
     }
 
     Image MakeImage(string name, Transform parent, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 pos, Vector2 size, Color color)

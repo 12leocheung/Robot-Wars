@@ -11,7 +11,14 @@ public static class Tournament
     const string Log = "Library/tournament.log";
     const float Limit = 180f;
 
-    class Side { public GameObject go; public RobotController c; public RobotHealth h; public int hits; public float dealt, env, top, flipped; public string name; }
+    class Side { public int wheels; public GameObject go; public RobotController c; public RobotHealth h; public int hits; public float dealt, env, top, flipped; public string name; }
+
+    static int Lost(Side s)
+    {
+        int left = 0;
+        foreach (Transform t in s.go.transform) if (t.name.StartsWith("Wheel_")) left++;
+        return s.wheels - left;
+    }
 
     public static string Run(int offsets, float maxRealSeconds, int first = 0)
     {
@@ -52,7 +59,7 @@ public static class Tournament
                 fights[p[0]]++; fights[p[1]]++;
                 if (w >= 0) win[p[w]]++; else { win[p[0]] += 0.5f; win[p[1]] += 0.5f; }
                 hits[p[0]] += a.hits; hits[p[1]] += b.hits; dealt[p[0]] += a.dealt; dealt[p[1]] += b.dealt;
-                File.AppendAllText(Log, a.name + " v " + b.name + ": " + how + " " + (w < 0 ? "-" : (w == 0 ? a.name : b.name)) + " t=" + t.ToString("F0") + "s hits " + a.hits + "/" + b.hits + " dealt " + a.dealt.ToString("F0") + "/" + b.dealt.ToString("F0") + " arena/fire/falls " + a.env.ToString("F0") + "/" + b.env.ToString("F0") + " maxY " + a.top.ToString("F1") + "/" + b.top.ToString("F1") + " flipped " + a.flipped.ToString("F0") + "/" + b.flipped.ToString("F0") + "s\n");
+                File.AppendAllText(Log, a.name + " v " + b.name + ": " + how + " " + (w < 0 ? "-" : (w == 0 ? a.name : b.name)) + " t=" + t.ToString("F0") + "s hits " + a.hits + "/" + b.hits + " dealt " + a.dealt.ToString("F0") + "/" + b.dealt.ToString("F0") + " arena/fire/falls " + a.env.ToString("F0") + "/" + b.env.ToString("F0") + " maxY " + a.top.ToString("F1") + "/" + b.top.ToString("F1") + " wheels lost (a wreck loses the rest) " + Lost(a) + "/" + Lost(b) + " flipped " + a.flipped.ToString("F0") + "/" + b.flipped.ToString("F0") + "s\n");
                 Object.Destroy(a.go); Object.Destroy(b.go);
                 foreach (Rigidbody rb in Object.FindObjectsByType<Rigidbody>())
                     if (rb.transform.parent == null && rb.GetComponent<RobotController>() == null && rb.mass < 60f && !rb.isKinematic) Object.Destroy(rb.gameObject);
@@ -83,6 +90,7 @@ public static class Tournament
     {
         Side s = new Side { go = Object.Instantiate(pf, new Vector3(x, 0.33f, 0f), Quaternion.Euler(0f, yaw, 0f)), name = pf.name };
         s.c = s.go.GetComponent<RobotController>(); s.h = s.go.GetComponent<RobotHealth>();
+        foreach (Transform t in s.go.transform) if (t.name.StartsWith("Wheel_")) s.wheels++;
         s.c.inputEnabled = true;
         return s;
     }
@@ -100,6 +108,6 @@ public static class Tournament
         if (s.go.transform.up.y < 0.3f) s.flipped += Time.deltaTime;
     }
 
-    static bool Down(Side s) { return s.c.powerCut || s.c.NeedsRighting || (s.c.GroundedWheels == 0 && s.c.body.linearVelocity.magnitude < 0.5f); }
+    static bool Down(Side s) { return s.c.powerCut || s.c.DriveLost || s.c.NeedsRighting || (s.c.GroundedWheels == 0 && s.c.body.linearVelocity.magnitude < 0.5f); }
 }
 #endif

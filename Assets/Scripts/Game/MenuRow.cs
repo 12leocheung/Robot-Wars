@@ -59,10 +59,11 @@ public class MenuRow : Selectable, IPointerClickHandler, ISubmitHandler
     {
         if (change == null) return;
         change(by);
+        GameAudio.Flat("tick", 0.7f, 1.2f);
         Refresh();
     }
 
-    public override void OnSelect(BaseEventData e) { base.OnSelect(e); Highlight(true); }
+    public override void OnSelect(BaseEventData e) { base.OnSelect(e); Highlight(true); GameAudio.Flat("tick", 0.35f); }
     public override void OnDeselect(BaseEventData e) { base.OnDeselect(e); Highlight(false); }
     public override void OnPointerEnter(PointerEventData e) { base.OnPointerEnter(e); Select(); }
 
@@ -74,13 +75,13 @@ public class MenuRow : Selectable, IPointerClickHandler, ISubmitHandler
 
     public void OnSubmit(BaseEventData e)
     {
-        if (press != null) press(); else Step(1);
+        if (press != null) { GameAudio.Flat("select", 0.7f); press(); } else Step(1);
     }
 
     public void OnPointerClick(PointerEventData e)
     {
         if (e.button != PointerEventData.InputButton.Left) return;
-        if (press != null) { press(); return; }
+        if (press != null) { GameAudio.Flat("select", 0.7f); press(); return; }
         Vector2 local;
         RectTransform rt = (RectTransform)transform;
         RectTransformUtility.ScreenPointToLocalPointInRectangle(rt, e.position, e.pressEventCamera, out local);

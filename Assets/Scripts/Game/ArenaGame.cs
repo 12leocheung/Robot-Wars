@@ -15,13 +15,16 @@ public class ArenaGame : MonoBehaviour
         public RobotController control;
         public bool isPlayer, isOut;
         public float down;      // seconds without being able to move
+        public float still;     // seconds in the same place
+        public Vector3 spot;
+        public Vector3 nose;
         public int kos;
         public int outOrder;    // 1 = first one out
     }
 
-    enum State { Menu, Countdown, Fight, Over, Results }
+    enum State { Menu, LineUp, Countdown, Fight, Over, Results }
 
-    const float CountOut = 10f;
+    const float CountOut = 10f, StillFor = 5f;
     // The scene is reloaded for every fight so the arena starts clean. This says what to do after the reload.
     private static bool fightNext;
 
@@ -64,6 +67,7 @@ public class ArenaGame : MonoBehaviour
     void Start()
     {
         ArenaFX.Ensure();
+        GameAudio.Ensure();
         SouthWallFade.Ensure();
         gameObject.AddComponent<ResolutionCap>();
         ApplyArenaOptions();
@@ -102,8 +106,10 @@ public class ArenaGame : MonoBehaviour
     {
         if (!MatchSettings.HouseRobots) Hide("HouseRobots");
         if (MatchSettings.Obstacles) return;
-        foreach (string n in new[] { "Hammer_A", "Hammer_B", "FloorFlipper", "PitReleaseTrigger", "PitButtonHousing", "PitButtonVisual", "PitButtonLabel" }) Hide(n);
+        foreach (string n in new[] { "FlamePit", "ArenaSpikes", "FloorFlipper", "ArenaTyre" }) Hide(n);
     }
+
+    public void Announce(string text) { if (hud != null) hud.Announce(text); }
 
     static void Hide(string name)
     {
@@ -162,12 +168,29 @@ public class ArenaGame : MonoBehaviour
         if (follow != null) follow.Follow(player.go.transform);
         hud = gameObject.AddComponent<ArenaHUD>();
         hud.Init(this, player, fighters);
-        if (cup != null) hud.Announce(cup.round == cup.rounds ? "THE FINAL ROUND" : "ROUND " + cup.round + " OF " + cup.rounds);
+        hud.SetVisible(false);
 
         TimeLeft = MatchSettings.MatchSeconds;
+        state = State.LineUp;
+        List<RobotConfig> line = fighters.ConvertAll(f => f.health.config);
+        menus.ShowLineUp(cup != null ? (cup.round == cup.rounds ? "THE FINAL ROUND" : "ROUND " + cup.round + " OF " + cup.rounds) : "TONIGHT'S FIGHT", line, Ready);
+        if (follow != null) follow.orbit = lineSpot = new GameObject("LineUpSpot").transform;
+        if (lineSpot != null) lineSpot.position = new Vector3(0f, 0.3f, 0f);
+    }
+
+    private Transform lineSpot;
+
+    /// <summary>The player has seen who is in the arena and presses READY.</summary>
+    public void Ready()
+    {
+        if (state != State.LineUp) return;
+        menus.Close();
+        if (follow != null) { follow.orbit = null; follow.Follow(player.go.transform); }
+        hud.SetVisible(true);
         state = State.Countdown;
         timer = 4f;
         countShown = 4;
+        pauseFrame = Time.frameCount;
     }
 
     void Spawn(string robot, int i, int count, float radius)
@@ -228,8 +251,10 @@ public class ArenaGame : MonoBehaviour
             counting = true;
             string who = worst.isPlayer ? "YOU ARE" : worst.name.ToUpperInvariant() + " IS";
             string tip = "";
-            if (worst.isPlayer && worst.control.NeedsRighting && !worst.control.powerCut)
-                tip = worst.control.CanSelfRight ? "HOLD THE WEAPON BUTTON TO LEVER YOURSELF OVER" : "ROCK THE STEERING TO ROLL OVER";
+            if (worst.isPlayer && worst.control.DriveLost) tip = worst.control.config.tracked ? "BOTH TRACKS ARE GONE" : "NO WHEELS LEFT";
+            else if (worst.isPlayer && !worst.control.NeedsRighting && !worst.control.powerCut) tip = "SHOW SOME MOVEMENT!";
+            else if (worst.isPlayer && worst.control.NeedsRighting && !worst.control.powerCut)
+                tip = worst.control.config.weaponType == WeaponType.Flipper ? "FIRE THE FLIPPER TO JUMP BACK OVER - IT MAY TAKE A FEW GOES" : worst.control.CanSelfRight ? "HOLD THE WEAPON BUTTON TO LEVER YOURSELF OVER" : "ROCK THE STEERING TO ROLL OVER";
             hud.SetCount(who + " BEING COUNTED OUT:  " + Mathf.CeilToInt(CountOut - worst.down), tip);
         }
         else if (counting) { counting = false; hud.SetCount("", ""); }
@@ -238,7 +263,11 @@ public class ArenaGame : MonoBehaviour
     static bool Immobile(Fighter f)
     {
         RobotController c = f.control;
-        return c.powerCut || c.NeedsRighting || (c.GroundedWheels == 0 && c.body.linearVelocity.magnitude < 0.5f);
+        // Not going anywhere: the referee starts to count after five seconds in one spot. Being held by a claw does not count.
+        Vector3 p = f.go.transform.position, n = f.go.transform.forward;
+        if ((p - f.spot).sqrMagnitude > 0.5f * 0.5f || Vector3.Angle(n, f.nose) > 40f || Time.time < c.HeldUntil || c.Gripping) { f.spot = p; f.nose = n; f.still = 0f; }
+        else f.still += Time.deltaTime;
+        return c.powerCut || c.NeedsRighting || c.DriveLost || f.still > StillFor;
     }
 
     /// <summary>What the judges see: how hard a robot fought and what is left of it.</summary>
@@ -266,7 +295,7 @@ public class ArenaGame : MonoBehaviour
         fighters.Clear();
         fighters.AddRange(order);
         bool won = order[0] == player;
-        if (order[0].outcome == "") order[0].outcome = how == "" ? "LAST ONE RUNNING" : how;
+        if (order[0].outcome == "") order[0].outcome = how != "" ? how : (fighters.FindAll(f => !f.health.IsDead).Count > 1 ? "STILL RUNNING" : "LAST ONE RUNNING");
         foreach (Fighter f in order)
         {
             if (f.outcome == "") f.outcome = "STILL RUNNING";
@@ -283,6 +312,7 @@ public class ArenaGame : MonoBehaviour
             Championship.Current.Record(order.ConvertAll(f => f.name), kos);
         }
         hud.ShowVerdict(won, won ? (how == "" ? "KNOCKOUT" : how) : (player.isOut ? player.outcome : how));
+        GameAudio.Say("cease");
         // Slow motion finish.
         Time.timeScale = 0.35f;
         timer = 3.6f;
@@ -331,13 +361,14 @@ public class ArenaGame : MonoBehaviour
         paused = on;
         pauseFrame = Time.frameCount;
         Time.timeScale = on ? 0f : 1f;
+        AudioListener.pause = on;
         if (on) menus.ShowPause(); else menus.Close();
     }
 
     void Update()
     {
         if (paused || Time.frameCount == pauseFrame) return;
-        if (state != State.Menu && state != State.Results && RWInput.CameraPressed)
+        if (state != State.Menu && state != State.LineUp && state != State.Results && RWInput.CameraPressed)
         {
             MatchSettings.View = (CameraView)(((int)MatchSettings.View + 1) % 3);
             MatchSettings.Save();
@@ -349,10 +380,11 @@ public class ArenaGame : MonoBehaviour
                 if (RWInput.PausePressed) { SetPaused(true); return; }
                 timer -= Time.deltaTime;
                 int n = Mathf.CeilToInt(timer);
-                if (n != countShown && n > 0) { countShown = n; hud.Punch(n.ToString(), ArenaUI.Bone); }
+                if (n != countShown && n > 0) { countShown = n; hud.Punch(n.ToString(), ArenaUI.Bone); GameAudio.Say(n == 3 ? "three" : (n == 2 ? "two" : "one")); }
                 if (timer > 0f) break;
                 hud.Punch("ACTIVATE!", ArenaUI.Amber);
-                foreach (Fighter f in fighters) f.control.inputEnabled = true;
+                GameAudio.Say("activate");
+                foreach (Fighter f in fighters) { f.control.inputEnabled = true; f.spot = f.go.transform.position; f.nose = f.go.transform.forward; }
                 state = State.Fight;
                 break;
             case State.Fight:

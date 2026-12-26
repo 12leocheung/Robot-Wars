@@ -1,0 +1,15 @@
+RECORDINGS USED FOR THE GAME'S SOUNDS
+
+Metal hits, falling metal, breaking and knocks
+  "75 CC0 breaking / falling / hit sfx", opengameart.org/content/75-cc0-breaking-falling-hit-sfx  (public domain, CC0)
+  "Metal Impact Sounds", opengameart.org/content/metal-impact-sounds  (public domain, CC0)
+
+Announcer: a real person's voice, from Wikimedia Commons (Lingua Libre). Speaker and recorder: Vealhurl.
+  LL-Q1860 (eng)-Vealhurl-three.wav, -activator.wav   CC BY 4.0      creativecommons.org/licenses/by/4.0
+  LL-Q1860 (eng)-Vealhurl-forty-one.wav, -forty-two.wav, -ceasing.wav   CC BY-SA 4.0   creativecommons.org/licenses/by-sa/4.0
+  Changes: words cut out, slowed, made louder, and loudspeaker echo added. The changed files Voice/one, Voice/two and
+  Voice/cease are shared under CC BY-SA 4.0 too.
+
+YOUR OWN VOICE
+  Record three, two, one, activate and cease (wav, mp3 or ogg), name the files exactly like that, and put them in
+  Assets/Resources/Audio/MyVoice. The game then uses them instead.

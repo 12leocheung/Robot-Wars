@@ -21,6 +21,9 @@ public static class MatchSettings
     public static CameraView View = CameraView.ThirdPerson;
     public static bool StatsAlwaysOn = false;
     public static bool DriveAssist = true;
+    public static bool RayTracing = true;
+    public static bool KeepDebris = true;             // torn-off parts stay for the whole fight
+    public static int Volume = 7;                     // 0 to 10
 
     public static float MatchSeconds { get { return Mathf.Max(30f, Minutes * 60f); } }
 
@@ -40,6 +43,9 @@ public static class MatchSettings
         View = (CameraView)Mathf.Clamp(PlayerPrefs.GetInt("RW_View", 0), 0, 2);
         StatsAlwaysOn = PlayerPrefs.GetInt("RW_Stats", 0) == 1;
         DriveAssist = PlayerPrefs.GetInt("RW_Assist", 1) == 1;
+        RayTracing = PlayerPrefs.GetInt("RW_Rays", 1) == 1;
+        KeepDebris = PlayerPrefs.GetInt("RW_Debris", 1) == 1;
+        Volume = Mathf.Clamp(PlayerPrefs.GetInt("RW_Volume", 7), 0, 10);
     }
 
     public static void Save()
@@ -54,6 +60,9 @@ public static class MatchSettings
         PlayerPrefs.SetInt("RW_View", (int)View);
         PlayerPrefs.SetInt("RW_Stats", StatsAlwaysOn ? 1 : 0);
         PlayerPrefs.SetInt("RW_Assist", DriveAssist ? 1 : 0);
+        PlayerPrefs.SetInt("RW_Rays", RayTracing ? 1 : 0);
+        PlayerPrefs.SetInt("RW_Debris", KeepDebris ? 1 : 0);
+        PlayerPrefs.SetInt("RW_Volume", Volume);
         PlayerPrefs.Save();
     }
 

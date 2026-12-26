@@ -1,6 +1,7 @@
 using UnityEngine;
 
-/// <summary>Floor Flipper: a hinged floor panel that throws robots up when driven over.</summary>
+/// <summary>Floor Flipper: a hinged floor panel that throws robots up. Driving onto it arms it: the plate lifts and rattles for about a
+/// second while the gas pressure builds, so a quick driver can still get off.</summary>
 public class FloorFlipper : MonoBehaviour
 {
     public Transform pivot;
@@ -9,12 +10,18 @@ public class FloorFlipper : MonoBehaviour
     public float launchForward = 4.5f;
     public float damage = 5f;
     public float cooldown = 3.2f;
-    public float windupTime = 0.4f;
+    public float windupTime = 1f;
 
     private int state; // 0 idle, 1 windup, 2 strike, 3 hold, 4 recover
     private float timer;
     private float cooldownTimer;
     private bool launched;
+
+    // The floor under the panel carries the robots. A solid panel would swing through them and pin them down.
+    void Awake()
+    {
+        if (pivot != null) foreach (Collider c in pivot.GetComponentsInChildren<Collider>()) c.enabled = false;
+    }
 
     /// <summary>Checks whether a live robot is on the panel. Works even if the robot is asleep.</summary>
     bool RobotOnPanel()
@@ -43,15 +50,16 @@ public class FloorFlipper : MonoBehaviour
         {
             case 0:
                 target = 0f; speed = 300f;
-                if (cooldownTimer <= 0f && RobotOnPanel()) { state = 1; timer = windupTime; cooldownTimer = cooldown; }
+                if (cooldownTimer <= 0f && RobotOnPanel()) { state = 1; timer = windupTime; GameAudio.Play("hiss", transform.position, 0.45f, 0.9f); cooldownTimer = cooldown + windupTime; }
                 break;
             case 1:
-                target = 0f; speed = 300f;
+                // The plate lifts a finger's width and shakes.
+                target = Mathf.Sin(Time.time * 70f) * 0.7f - 0.9f; speed = 300f;
                 timer -= dt;
                 if (timer <= 0f) { state = 2; timer = 0.16f; launched = false; }
                 break;
             case 2:
-                target = flipAngle; speed = 1300f;
+                target = flipAngle; speed = 240f; // keeps pace with the robot it throws
                 if (!launched) { launched = true; Launch(); }
                 timer -= dt;
                 if (timer <= 0f) { state = 3; timer = 0.14f; }
@@ -80,6 +88,7 @@ public class FloorFlipper : MonoBehaviour
         Vector3 center = pivot.TransformPoint(0f, 0f, 1.05f);
         Vector3 right = pivot.right;
         Vector3 fwd = pivot.forward;
+        GameAudio.Play("pneumatic", center, 1f, 0.75f);
         ArenaFX fx = ArenaFX.Instance;
         if (fx != null)
         {
