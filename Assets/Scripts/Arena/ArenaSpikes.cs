@@ -40,8 +40,6 @@ public class ArenaSpikes : MonoBehaviour
                 GameAudio.Play("pneumatic", transform.position, 0.9f, 1.15f);
                 GameAudio.Play("clank", transform.position, 0.6f, 0.7f);
                 state = 2; struck.Clear();
-                ArenaFX fx = ArenaFX.Instance;
-                if (fx != null) for (int i = 0; i < points.Length; i++) fx.Sparks(transform.TransformPoint(points[i] * 0.55f + Vector3.up * 0.04f), Vector3.up, 0.7f);
                 break;
             case 2:
                 y = Mathf.MoveTowards(y, height, 11f * dt);

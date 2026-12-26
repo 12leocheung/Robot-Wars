@@ -88,6 +88,7 @@ public class ArenaGame : MonoBehaviour
         menus.OnResume = () => SetPaused(false);
         menus.OnQuitToMenu = LoadMenu;
         menus.OnRobotChanged = ShowPreview;
+        menus.Preview = () => preview;
 
         if (fightNext) { fightNext = false; BeginFight(); }
         else
@@ -95,7 +96,7 @@ public class ArenaGame : MonoBehaviour
             state = State.Menu;
             previewSpot = new GameObject("PreviewSpot").transform;
             previewSpot.position = new Vector3(0f, 0.3f, 0f);
-            if (follow != null) follow.orbit = previewSpot;
+            if (follow != null) { follow.orbit = previewSpot; follow.showcase = true; }
             ShowPreview();
             menus.ShowStart();
         }
@@ -174,6 +175,7 @@ public class ArenaGame : MonoBehaviour
         state = State.LineUp;
         List<RobotConfig> line = fighters.ConvertAll(f => f.health.config);
         menus.ShowLineUp(cup != null ? (cup.round == cup.rounds ? "THE FINAL ROUND" : "ROUND " + cup.round + " OF " + cup.rounds) : "TONIGHT'S FIGHT", line, Ready);
+        if (follow != null) follow.showcase = false;
         if (follow != null) follow.orbit = lineSpot = new GameObject("LineUpSpot").transform;
         if (lineSpot != null) lineSpot.position = new Vector3(0f, 0.3f, 0f);
     }

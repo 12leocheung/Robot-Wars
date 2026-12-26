@@ -84,7 +84,6 @@ public class FlamePit : MonoBehaviour
                 if (timer <= 0f && (Occupied() || show))
                 {
                     state = 1; timer = warnTime; idle = Random.Range(11f, 18f);
-                    if (ArenaFX.Instance != null) ArenaFX.Instance.Sparks(transform.position + Vector3.up * 0.1f, Vector3.up, 0.6f);
                 }
                 break;
             case 1:

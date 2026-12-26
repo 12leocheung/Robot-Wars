@@ -647,7 +647,7 @@ public class RobotDamageVisual : MonoBehaviour
         if (weaponRoot == null) return;
         RobotController rc = GetComponent<RobotController>();
         Vector3 at = weaponRoot.position;
-        if (fx != null) { fx.Sparks(at, Vector3.up, 1.6f); fx.SmokePuff(at); fx.Arcs(at, dir, 14); }
+        if (fx != null) { fx.SmokePuff(at); fx.Arcs(at, dir, 14); }
         GameAudio.Play("wheel_off", at, 1f, 0.75f);
         ArenaCamera.Shake(0.15f);
         bool off = amount > 9f || Random.value < 0.35f;
@@ -780,7 +780,6 @@ public class RobotDamageVisual : MonoBehaviour
 
         if (fx != null)
         {
-            fx.Sparks(center, Vector3.up, 0.6f);
             // A torn-off battery pack keeps burning as it slides across the floor.
             if (piece.name == "Battery") fx.AttachLoop(piece, center, true, 0.9f);
         }

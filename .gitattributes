@@ -169,3 +169,6 @@ Packages/packages-lock.json linguist-generated
 
 # Exceptions for .asset files such as lightning pre-baking
 LightingData.asset     binary
+
+# Batch files need Windows line endings, also when downloaded straight from GitHub
+*.bat                   -text

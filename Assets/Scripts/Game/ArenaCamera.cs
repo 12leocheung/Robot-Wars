@@ -6,6 +6,8 @@ public class ArenaCamera : MonoBehaviour
     public Transform player;
     /// <summary>Slowly circles this point instead (start menu).</summary>
     public Transform orbit;
+    /// <summary>Start menu: swings gently in front of the robot, which stands in the middle of the space beside the menu.</summary>
+    public bool showcase;
 
     private Vector3 smoothPos, smoothLook, heading = Vector3.forward;
     private Quaternion smoothRot;
@@ -62,6 +64,17 @@ public class ArenaCamera : MonoBehaviour
 
     void Orbit(float dt)
     {
+        if (showcase)
+        {
+            // The same width of floor on every shape of screen.
+            float half = 0.612f, shape = cam != null ? cam.aspect : 1.78f;
+            Lens(2f * Mathf.Rad2Deg * Mathf.Atan(half / shape), 0.1f);
+            orbitAngle += dt;
+            Vector3 spot = orbit.position + Vector3.up * 0.1f;
+            transform.position = spot + Quaternion.Euler(20f, 214f + Mathf.Sin(orbitAngle * 0.4f) * 16f, 0f) * Vector3.back * 6.4f;
+            transform.rotation = Quaternion.LookRotation(spot - transform.position) * Quaternion.Euler(0f, -14.5f, 0f);
+            return;
+        }
         Lens(38f, 0.1f);
         orbitAngle += dt * 9f;
         Vector3 look = orbit.position + Vector3.up * 0.15f;

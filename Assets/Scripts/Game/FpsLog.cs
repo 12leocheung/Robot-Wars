@@ -12,6 +12,9 @@ public class FpsLog : MonoBehaviour
     private string log = "";
     private float start = -1f, part;
     private bool shot;
+    private int page;
+    private bool hud = true;
+    private float opened;
     private double gpu, cpu;
     private int timed;
     private float seconds = 40f;
@@ -27,13 +30,14 @@ public class FpsLog : MonoBehaviour
         DontDestroyOnLoad(go);
         FpsLog me = go.AddComponent<FpsLog>();
         me.path = Path.GetFullPath(a[i + 1]);
+        me.hud = Option(a, "-hud", 1) != 0;
         me.seconds = Option(a, "-seconds", 40);
         MatchSettings.Bots = Mathf.Clamp(Option(a, "-bots", MatchSettings.Bots), MatchSettings.MinBots, MatchSettings.MaxBots);
         MatchSettings.View = (CameraView)Mathf.Clamp(Option(a, "-view", (int)MatchSettings.View), 0, 2);
         RobotDamageVisual.MarksOn = Option(a, "-marks", 1) != 0;
         ArenaFX.GrindOn = Option(a, "-grind", 1) != 0;
         MatchSettings.StatsAlwaysOn = true;
-        ArenaGame.LoadFight();
+        me.opened = Time.realtimeSinceStartup;
     }
 
     static int Option(string[] a, string name, int normal)
@@ -42,15 +46,24 @@ public class FpsLog : MonoBehaviour
         return i >= 0 && i + 1 < a.Length && int.TryParse(a[i + 1], out v) ? v : normal;
     }
 
+    void Picture(string name) { ScreenCapture.CaptureScreenshot(Path.Combine(Path.GetDirectoryName(path), Path.GetFileNameWithoutExtension(path) + name + ".png")); }
+
     void Update()
     {
         ArenaGame g = ArenaGame.Instance;
-        if (g != null) g.Ready(); // nobody is there to press the button
+        // Pictures of the start menu and the line-up first. Nobody is there to press the buttons.
+        float wait = Time.realtimeSinceStartup - opened;
+        if (page == 0) { if (wait > 5f) { page = 1; Picture("_menu"); } return; }
+        if (page == 1) { if (wait > 5.6f) { page = 2; ArenaGame.LoadFight(); opened = Time.realtimeSinceStartup; } return; }
+        if (page == 2) { if (wait > 3f && Time.timeSinceLevelLoad > 1.5f) { page = 3; Picture("_lineup"); opened = Time.realtimeSinceStartup; } return; }
+        if (page == 3) { if (wait < 0.6f) return; page = 4; }
+        if (g != null) g.Ready();
         if (g == null || (start < 0f && !g.Fighting)) return;
         float now = Time.realtimeSinceStartup;
         if (start < 0f)
         {
             start = part = now;
+            if (!hud) foreach (Canvas c in FindObjectsByType<Canvas>()) if (c.isRootCanvas) c.gameObject.SetActive(false);
             GameObject me = g.fighters[0].go;
             RobotPlayerInput hands = me.GetComponent<RobotPlayerInput>();
             if (hands != null) hands.enabled = false;

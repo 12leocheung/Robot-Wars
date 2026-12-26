@@ -191,7 +191,7 @@ public class HouseRobot : MonoBehaviour, IHittable
         Vector3 dir = stabs ? weaponPivot.TransformDirection(Vector3.down) : (attackFlips ? Vector3.up : (fwd + Vector3.down * 0.6f).normalized);
         if (stabs && dir.y > -0.2f) dir = (fwd + Vector3.down * 0.5f).normalized;
         // A saw does the rest of its damage while it stays in the cut.
-        r.TakeDamage(attackDamage * DamageScale * (1f + 0.9f * anger) * (Saws ? 0.55f : 1f), at, dir, stabs ? HitKind.Stab : (attackFlips ? HitKind.Blunt : HitKind.Cut), null);
+        r.TakeDamage(attackDamage * DamageScale * (1f + 0.9f * anger) * (Saws ? 0.55f : 1f), at, dir, stabs ? HitKind.Stab : (Saws ? HitKind.Cut : HitKind.Blunt), null);
         ArenaCamera.Shake(0.1f);
     }
 
@@ -229,7 +229,7 @@ public class HouseRobot : MonoBehaviour, IHittable
         visual.Dent(point, dir, amount * 1.4f);
         if (kind == HitKind.Stab || (kind == HitKind.Cut && amount >= 7f)) visual.Puncture(point, dir, 0.05f);
         ArenaFX fx = ArenaFX.Instance;
-        if (fx != null) fx.Sparks(point, -dir, Mathf.Clamp(amount / 8f, 0.2f, 1.6f));
+        if (fx != null && kind == HitKind.Cut) fx.Sparks(point, -dir, Mathf.Clamp(amount / 8f, 0.2f, 1.6f));
         GameAudio.Blow(point, amount, kind);
         if (health > 0f) return;
 
@@ -447,7 +447,7 @@ public class HouseRobot : MonoBehaviour, IHittable
         grind = 0.12f;
         Vector3 at;
         if (held.IsDead || Touching(weaponPivot.localRotation, 0.02f, out at) != held) { held = null; return; }
-        held.TakeDamage(attackDamage * DamageScale * 0.12f, at, (transform.forward + Vector3.down).normalized, stabs ? HitKind.Stab : HitKind.Cut, null);
+        held.TakeDamage(attackDamage * DamageScale * 0.12f, at, (transform.forward + Vector3.down).normalized, stabs ? HitKind.Stab : (Saws ? HitKind.Cut : HitKind.Blunt), null);
     }
 
     void RearBlade(float dt)

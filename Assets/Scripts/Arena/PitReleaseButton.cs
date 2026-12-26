@@ -51,7 +51,6 @@ public class PitReleaseButton : MonoBehaviour
         dialTarget = rogue == null ? 62f : -62f;
         GameAudio.Play("rubber", tyre.position, 1f, 0.8f);
         GameAudio.Play("clunk", tyre.position, 0.9f, 0.8f);
-        if (ArenaFX.Instance != null) ArenaFX.Instance.Sparks(tyre.position, Vector3.back, 0.8f);
         if (rogue == null) { hazards.OpenPit(); return; }
         rogue.GoRogue(rogueSeconds);
         if (game != null) game.Announce("ROGUE HOUSE ROBOT: " + rogue.DisplayName + "!");

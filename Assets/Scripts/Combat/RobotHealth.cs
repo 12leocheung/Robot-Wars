@@ -137,7 +137,8 @@ public class RobotHealth : MonoBehaviour, IHittable
         if (OnDamaged != null) OnDamaged(this, amount);
 
         ArenaFX fx = ArenaFX.Instance;
-        if (fx != null && kind != HitKind.Fire) fx.Sparks(point, dir, Mathf.Clamp(amount / 8f, 0.2f, 1.8f));
+        // Only a running blade makes sparks. Rams, claws and landings do not.
+        if (fx != null && kind == HitKind.Cut) fx.Sparks(point, dir, Mathf.Clamp(amount / 8f, 0.2f, 1.8f));
         GameAudio.Blow(point, amount, kind);
         // A spike goes through the plate and into whatever is behind it.
         float parts = kind == HitKind.Stab ? 1.4f : 1f;
@@ -355,7 +356,7 @@ public class RobotHealth : MonoBehaviour, IHittable
         if (fx != null)
         {
             fx.SmokePuff(pos);
-            fx.Sparks(pos, dir, 1.2f);
+            fx.Arcs(pos, dir, 8);
         }
     }
 
@@ -368,7 +369,7 @@ public class RobotHealth : MonoBehaviour, IHittable
         if (fx != null)
         {
             fx.SmokePuff(pos);
-            fx.Sparks(pos, dir, 1.5f);
+            fx.Arcs(pos, dir, 10);
         }
     }
 

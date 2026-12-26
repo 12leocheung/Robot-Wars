@@ -167,7 +167,8 @@ public static class ArenaUI
         CanvasScaler s = go.AddComponent<CanvasScaler>();
         s.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         s.referenceResolution = new Vector2(1920f, 1080f);
-        s.matchWidthOrHeight = 0.5f;
+        // At least this much room both ways, so nothing hangs over the edge on squarer or wider screens.
+        s.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
         go.AddComponent<GraphicRaycaster>();
         return c;
     }
@@ -195,47 +196,5 @@ public static class ArenaUI
     {
         if (dead) return "KNOCKED OUT";
         return f > 0.85f ? "BATTLE READY" : (f > 0.6f ? "SCARRED" : (f > 0.35f ? "BADLY DAMAGED" : (f > 0.15f ? "CRITICAL" : "NEARLY SCRAP")));
-    }
-}
-
-/// <summary>Row of lamps that shows a robot's condition. Lamps flash white as they are knocked out.</summary>
-public class LampGauge : MonoBehaviour
-{
-    private Image[] lamps;
-    private float[] flash;
-    private float shown = 1f;
-    private bool mirrored;
-
-    public static LampGauge Make(Transform parent, Vector2 anchor, Vector2 pivot, Vector2 pos, Vector2 size, int count, bool mirrored)
-    {
-        Image back = ArenaUI.Pic("Gauge", parent, anchor, pivot, pos, size, ArenaUI.Slot, new Color(0.10f, 0.10f, 0.115f));
-        LampGauge g = back.gameObject.AddComponent<LampGauge>();
-        g.lamps = new Image[count];
-        g.flash = new float[count];
-        g.mirrored = mirrored;
-        float w = (size.x - 14f) / count;
-        for (int i = 0; i < count; i++)
-        {
-            float x = 7f + w * (mirrored ? count - 1 - i : i) + w * 0.5f;
-            g.lamps[i] = ArenaUI.Pic("Lamp", back.transform, new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(x, 0f), new Vector2(w * 1.12f, size.y - 11f), ArenaUI.Lamp, Color.white);
-            if (mirrored) g.lamps[i].rectTransform.localScale = new Vector3(-1f, 1f, 1f);
-        }
-        return g;
-    }
-
-    public void Set(float f)
-    {
-        if (lamps == null) return;
-        int n = lamps.Length, on = Mathf.CeilToInt(f * n - 0.001f), was = Mathf.CeilToInt(shown * n - 0.001f);
-        for (int i = on; i < was; i++) if (i >= 0) flash[i] = 1f;
-        shown = f;
-        Color lit = ArenaUI.HealthColor(f);
-        if (f < 0.25f) lit *= 0.75f + 0.25f * Mathf.Sin(Time.unscaledTime * 9f);
-        lit.a = 1f;
-        for (int i = 0; i < n; i++)
-        {
-            flash[i] = Mathf.MoveTowards(flash[i], 0f, Time.unscaledDeltaTime * 1.6f);
-            lamps[i].color = i < on ? lit : Color.Lerp(new Color(0.17f, 0.17f, 0.18f), Color.white, flash[i]);
-        }
     }
 }

@@ -5,14 +5,22 @@ using UnityEngine.UI;
 /// <summary>In-fight display: a steel plate with a lamp gauge for every robot, the match clock, announcements, the verdict and the damage report.</summary>
 public class ArenaHUD : MonoBehaviour
 {
-    class Badge { public ArenaGame.Fighter f; public LampGauge gauge; public Text condition; public Image plate; }
+    class Badge
+    {
+        public ArenaGame.Fighter f; public ArenaGauge gauge; public Text condition; public Image plate, pip;
+        public ArenaGauge[] parts; public List<string> wheels = new List<string>();
+        public Vector2 home; public float last = 1f, hit;
+    }
 
     private ArenaGame game;
     private RobotHealth playerHealth;
     private RobotDamageVisual playerVisual;
     private readonly List<Badge> badges = new List<Badge>();
-    private Text clock, punch, news, count, countTip, hint;
-    private GameObject countPlate, newsPlate, verdict;
+    private Text clock, punch, news, count, countTip;
+    private ArenaDial speedDial, weaponDial;
+    private float charge = 1f;
+    private ArenaGame.Fighter me;
+    private GameObject hint, countPlate, newsPlate, verdict;
     private float punchAge = 9f, newsAge = 9f, verdictAge;
 
     // ---- Damage diagram ----
@@ -23,6 +31,7 @@ public class ArenaHUD : MonoBehaviour
     private static readonly string[] TagParts = { "Motherboard", "Battery", "Engine" };
     private Image[] rowSwatch;
     private Text[] rowText;
+    private ArenaGauge[] rowGauge;
     private static readonly string[] PanelNames = { "Panel_SideL", "Panel_SideR", "Panel_Rear", "Panel_TopL", "Panel_TopR" };
     private static readonly string[] WheelNames = { "Wheel_FL", "Wheel_FR", "Wheel_ML", "Wheel_MR", "Wheel_RL", "Wheel_RR" };
     private readonly List<string> wheelsFitted = new List<string>();
@@ -34,6 +43,7 @@ public class ArenaHUD : MonoBehaviour
     public void Init(ArenaGame owner, ArenaGame.Fighter player, List<ArenaGame.Fighter> fighters)
     {
         game = owner;
+        me = player;
         playerHealth = player.health;
         playerVisual = player.go.GetComponent<RobotDamageVisual>();
         foreach (string w in WheelNames) if (playerVisual.HasWheel(w)) wheelsFitted.Add(w);
@@ -47,13 +57,22 @@ public class ArenaHUD : MonoBehaviour
         {
             if (f == player) continue;
             AddBadge(root, f, TopRight, new Vector2(-24f, y), duel);
-            y -= 88f;
+            y -= duel ? 160f : 104f;
         }
 
-        // Match clock.
-        Image box = ArenaUI.Pic("Clock", root, Top, Top, new Vector2(0f, -14f), new Vector2(250f, 104f), ArenaUI.Plate, ArenaUI.Steel);
-        ArenaUI.Pic("Stripe", box.transform, Bottom, Bottom, new Vector2(0f, 10f), new Vector2(170f, 9f), ArenaUI.HazardStripe, Color.white);
-        clock = ArenaUI.Label("Time", box.transform, Mid, Mid, new Vector2(0f, 6f), new Vector2(240f, 70f), 56, TextAnchor.MiddleCenter, ArenaUI.Bone, "");
+        // Match clock, with a lamp in the paint of every robot that goes out when it does.
+        Image box = ArenaUI.Pic("Clock", root, Top, Top, new Vector2(0f, -14f), new Vector2(270f, 128f), ArenaUI.Plate, ArenaUI.Steel);
+        ArenaUI.Pic("Glass", box.transform, Top, Top, new Vector2(0f, -14f), new Vector2(196f, 66f), ArenaUI.Slot, new Color(0.07f, 0.07f, 0.08f));
+        clock = ArenaUI.Label("Time", box.transform, Top, Top, new Vector2(0f, -12f), new Vector2(240f, 70f), 54, TextAnchor.MiddleCenter, ArenaUI.Bone, "");
+        for (int i = 0; i < badges.Count; i++)
+            badges[i].pip = ArenaUI.Pic("Pip", box.transform, Bottom, Mid, new Vector2((i - (badges.Count - 1) * 0.5f) * 30f, 30f), new Vector2(26f, 15f), ArenaUI.Slot, Color.white);
+
+        // Dials: road speed, and what the weapon is doing.
+        Image desk = ArenaUI.Pic("Dials", root, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-24f, 20f), new Vector2(330f, 176f), ArenaUI.Plate, ArenaUI.Steel);
+        desk.gameObject.AddComponent<Canvas>(); // its own layer: a moving needle does not redraw everything else
+        speedDial = ArenaDial.Make(desk.transform, new Vector2(0f, 0.5f), new Vector2(92f, 0f), 142f, "MPH", false);
+        RobotConfig mine = player.health.config;
+        weaponDial = ArenaDial.Make(desk.transform, new Vector2(1f, 0.5f), new Vector2(-92f, 0f), 142f, mine.IsSpinnerType() ? "WEAPON RPM" : (mine.weaponType == WeaponType.Crusher ? "CLAW FORCE" : "PRESSURE"), mine.IsSpinnerType());
 
         // Count-out board.
         Image cp = ArenaUI.Pic("CountPlate", root, Top, Top, new Vector2(0f, -178f), new Vector2(860f, 96f), ArenaUI.Plate, new Color(0.42f, 0.12f, 0.08f));
@@ -74,11 +93,28 @@ public class ArenaHUD : MonoBehaviour
         edge.effectColor = new Color(0f, 0f, 0f, 0.9f);
         edge.effectDistance = new Vector2(5f, -5f);
 
-        string fire = player.health.config.IsSpinnerType() ? "E: WEAPON ON / OFF" : "HOLD E: WEAPON";
-        hint = ArenaUI.Label("Hint", root, Bottom, Bottom, new Vector2(0f, 20f), new Vector2(1600f, 34f), 22, TextAnchor.MiddleCenter, new Color(1f, 1f, 1f, 0.75f),
-            "WASD: DRIVE     " + fire + "     C: CAMERA     TAB: STATS     ESC: MENU");
-
+        BuildKeys(root, mine.IsSpinnerType() ? "WEAPON ON / OFF" : "HOLD FOR WEAPON");
         BuildDamageDiagram(root, player.go.transform);
+    }
+
+    /// <summary>The controls as a row of key caps.</summary>
+    void BuildKeys(Transform root, string fire)
+    {
+        RectTransform row = ArenaUI.Rect("Hint", root, Bottom, Bottom, new Vector2(0f, 22f), new Vector2(10f, 34f));
+        hint = row.gameObject;
+        string[] keys = { "WASD", "DRIVE", "E", fire, "C", "CAMERA", "TAB", "STATS", "ESC", "MENU" };
+        Vector2 west = new Vector2(0f, 0.5f);
+        float x = 0f;
+        for (int i = 0; i < keys.Length; i += 2)
+        {
+            Image cap = ArenaUI.Pic("Key", row, west, west, new Vector2(x, 0f), new Vector2(30f, 30f), ArenaUI.Slot, ArenaUI.Steel);
+            Text k = ArenaUI.Label("Letter", cap.transform, Mid, Mid, Vector2.zero, new Vector2(80f, 30f), 17, TextAnchor.MiddleCenter, ArenaUI.Amber, keys[i]);
+            float wide = Mathf.Max(30f, k.preferredWidth + 18f);
+            cap.rectTransform.sizeDelta = new Vector2(wide, 30f);
+            Text t = ArenaUI.Label("Does", row, west, west, new Vector2(x + wide + 8f, 0f), new Vector2(200f, 30f), 18, TextAnchor.MiddleLeft, ArenaUI.Bone, keys[i + 1]);
+            x += wide + 8f + t.preferredWidth + 26f;
+        }
+        row.sizeDelta = new Vector2(x - 26f, 34f);
     }
 
     private Canvas canvas;
@@ -88,20 +124,60 @@ public class ArenaHUD : MonoBehaviour
     void AddBadge(Transform root, ArenaGame.Fighter f, Vector2 corner, Vector2 pos, bool big)
     {
         bool right = corner.x > 0.5f;
-        Vector2 size = big ? new Vector2(560f, 124f) : new Vector2(400f, 80f);
+        Vector2 size = big ? new Vector2(580f, 148f) : new Vector2(410f, 98f);
         RobotConfig cfg = f.health.config;
         Image plate = ArenaUI.Pic("Badge_" + f.name, root, corner, corner, pos, size, ArenaUI.Plate, ArenaUI.Steel);
-        float inset = big ? 34f : 26f, sx = right ? -1f : 1f;
+        float inset = big ? 30f : 26f, sx = right ? -1f : 1f, wide = size.x - inset * 2f;
         TextAnchor near = right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft, far = right ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
         Vector2 farCorner = new Vector2(1f - corner.x, 1f);
         // A swatch in the robot's own paint.
-        ArenaUI.Pic("Paint", plate.transform, corner, corner, new Vector2(sx * inset, big ? -17f : -12f), new Vector2(12f, big ? 34f : 24f), ArenaUI.Slot, Color.Lerp(cfg.primaryColor, Color.white, 0.18f));
-        ArenaUI.Label("Name", plate.transform, corner, corner, new Vector2(sx * (inset + 22f), big ? -14f : -9f), new Vector2(300f, big ? 40f : 30f), big ? 34 : 25, near, f.isPlayer ? ArenaUI.Amber : ArenaUI.Bone, f.name.ToUpperInvariant());
-        Badge b = new Badge { f = f, plate = plate };
-        b.condition = ArenaUI.Label("Condition", plate.transform, farCorner, farCorner, new Vector2(-sx * inset, big ? -18f : -11f), new Vector2(220f, big ? 34f : 26f), big ? 22 : 17, far, ArenaUI.Bone, "");
-        b.gauge = LampGauge.Make(plate.transform, corner, corner, new Vector2(sx * inset, big ? -56f : -41f), new Vector2(size.x - inset * 2f, big ? 34f : 26f), big ? 24 : 18, right);
-        if (big) ArenaUI.Label("Weapon", plate.transform, corner, corner, new Vector2(sx * inset, -92f), new Vector2(400f, 22f), 17, near, ArenaUI.Dim, cfg.weaponName.ToUpperInvariant());
+        ArenaUI.Pic("Paint", plate.transform, corner, corner, new Vector2(sx * inset, big ? -15f : -11f), new Vector2(12f, big ? 34f : 24f), ArenaUI.Slot, Color.Lerp(cfg.primaryColor, Color.white, 0.18f));
+        ArenaUI.Label("Name", plate.transform, corner, corner, new Vector2(sx * (inset + 22f), big ? -12f : -8f), new Vector2(300f, big ? 40f : 30f), big ? 34 : 24, near, f.isPlayer ? ArenaUI.Amber : ArenaUI.Bone, f.name.ToUpperInvariant());
+        plate.gameObject.AddComponent<Canvas>();
+        Badge b = new Badge { f = f, plate = plate, home = pos };
+        b.condition = ArenaUI.Label("Condition", plate.transform, farCorner, farCorner, new Vector2(-sx * inset, big ? -16f : -10f), new Vector2(220f, big ? 34f : 26f), big ? 21 : 16, far, ArenaUI.Bone, "");
+        b.gauge = ArenaGauge.Make(plate.transform, corner, corner, new Vector2(sx * inset, big ? -54f : -37f), new Vector2(wide, big ? 42f : 30f), big ? 24 : 18, right);
+        // What still works: weapon, drive and battery.
+        string[] words = { "WEAPON", "DRIVE", "POWER" };
+        b.parts = new ArenaGauge[words.Length];
+        float step = wide / words.Length, word = big ? 66f : 50f;
+        for (int i = 0; i < words.Length; i++)
+        {
+            float x = inset + step * i;
+            Vector2 west = new Vector2(0f, 1f);
+            ArenaUI.Label("Part", plate.transform, west, west, new Vector2(x, big ? -106f : -72f), new Vector2(word, 16f), big ? 15 : 11, TextAnchor.MiddleLeft, ArenaUI.Dim, words[i]);
+            b.parts[i] = ArenaGauge.Make(plate.transform, west, west, new Vector2(x + word, big ? -106f : -73f), new Vector2(step - word - (i < words.Length - 1 ? 14f : 0f), big ? 16f : 13f), big ? 8 : 5);
+        }
+        RobotDamageVisual look = f.go.GetComponent<RobotDamageVisual>();
+        foreach (string w in WheelNames) if (look.HasWheel(w)) b.wheels.Add(w);
         badges.Add(b);
+    }
+
+    static float DriveLeft(Badge b)
+    {
+        if (b.f.control.DriveLost || b.f.health.EngineRipped && b.f.health.BatteryLost) return 0f;
+        float sum = 0f;
+        RobotDamageVisual look = b.f.go.GetComponent<RobotDamageVisual>();
+        foreach (string w in b.wheels) if (look.HasWheel(w)) sum += b.f.health.WheelFraction(w);
+        return b.wheels.Count == 0 ? 1f : sum / b.wheels.Count * b.f.health.EngineFactor;
+    }
+
+    void UpdateDials(float dt)
+    {
+        RobotController c = me.control;
+        if (c == null || c.body == null) return;
+        RobotConfig cfg = me.health.config;
+        float mph = Vector3.ProjectOnPlane(c.body.linearVelocity, Vector3.up).magnitude * 2.237f, topMph = cfg.driveSpeed * 2.237f;
+        speedDial.Set(mph / (topMph * 1.1f), mph.ToString("F0"));
+        if (me.health.WeaponLost) { weaponDial.Set(0f, "LOST"); return; }
+        if (cfg.IsSpinnerType()) weaponDial.Set(c.WeaponSpeedDeg / Mathf.Max(1f, cfg.weaponSpinSpeed), (Mathf.Round(c.WeaponSpeedDeg / 60f) * 10f).ToString("F0"));
+        else if (cfg.weaponType == WeaponType.Crusher) weaponDial.Set(c.ClawPressure, Mathf.RoundToInt(Mathf.Clamp01(c.ClawPressure) * 100f) + "%");
+        else
+        {
+            // The gas tank empties with the blow and fills up again.
+            charge = c.WeaponHot ? 0f : Mathf.MoveTowards(charge, 1f, Time.deltaTime / Mathf.Max(0.1f, cfg.returnTime));
+            weaponDial.Set(charge, charge >= 1f ? "READY" : Mathf.RoundToInt(charge * 100f) + "%");
+        }
     }
 
     /// <summary>A huge word that slams in and fades (countdown).</summary>
@@ -131,7 +207,7 @@ public class ArenaHUD : MonoBehaviour
     /// <summary>Two armoured doors slam shut over the arena with the verdict across them.</summary>
     public void ShowVerdict(bool won, string how)
     {
-        hint.enabled = false;
+        hint.SetActive(false);
         newsPlate.SetActive(false);
         verdict = new GameObject("Verdict", typeof(RectTransform));
         RectTransform v = verdict.GetComponent<RectTransform>();
@@ -178,7 +254,7 @@ public class ArenaHUD : MonoBehaviour
     {
         Sprite round = MakeRoundedSprite(10, 0);
 
-        Image panelBg = ArenaUI.Pic("DamagePanel", root, TopLeft, TopLeft, new Vector2(24f, -152f), new Vector2(420f, 784f), ArenaUI.Plate, new Color(0.24f, 0.25f, 0.27f, 0.93f));
+        Image panelBg = ArenaUI.Pic("DamagePanel", root, TopLeft, TopLeft, new Vector2(24f, -178f), new Vector2(420f, 784f), ArenaUI.Plate, new Color(0.24f, 0.25f, 0.27f, 0.93f));
         panelBg.rectTransform.localScale = Vector3.one * 0.86f;
         damagePanel = panelBg.gameObject;
         Transform panel = panelBg.transform;
@@ -210,13 +286,16 @@ public class ArenaHUD : MonoBehaviour
         // State rows under the diagram.
         rowSwatch = new Image[RowNames.Length];
         rowText = new Text[RowNames.Length];
+        rowGauge = new ArenaGauge[RowNames.Length];
         for (int i = 0; i < RowNames.Length; i++)
         {
             float y = -582f - i * 28f;
             rowSwatch[i] = MakeImage("RowSwatch_" + RowNames[i], panel, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(42f, y), new Vector2(13f, 13f), DmgColor(StOk));
             rowSwatch[i].sprite = round;
             rowSwatch[i].type = Image.Type.Sliced;
-            rowText[i] = MakeText("RowText_" + RowNames[i], panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(66f, y + 4f), new Vector2(330f, 22f), 19, TextAnchor.MiddleLeft, Color.white);
+            rowText[i] = MakeText("RowText_" + RowNames[i], panel, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(-36f, y + 4f), new Vector2(-40f, 22f), 17, TextAnchor.MiddleRight, Color.white);
+            ArenaUI.Label("RowName", panel, TopLeft, TopLeft, new Vector2(64f, y + 4f), new Vector2(90f, 22f), 17, TextAnchor.MiddleLeft, ArenaUI.Bone, RowNames[i]);
+            rowGauge[i] = ArenaGauge.Make(panel, TopLeft, TopLeft, new Vector2(156f, y + 1f), new Vector2(110f, 16f), 8);
         }
 
         damagePanel.SetActive(false);
@@ -253,8 +332,8 @@ public class ArenaHUD : MonoBehaviour
     {
         switch (state)
         {
-            case StMild: return "MILD DAMAGE";
-            case StSerious: return "SERIOUS DAMAGE";
+            case StMild: return "MILD";
+            case StSerious: return "SERIOUS";
             case StGone: return "TORN OFF";
             default: return "OK";
         }
@@ -294,12 +373,14 @@ public class ArenaHUD : MonoBehaviour
 
         // Wheels.
         int wheelWorst = StOk;
+        float wheelsLeft = 0f;
         bool tracked = playerHealth.config.tracked;
         for (int i = 0; i < wheelsFitted.Count; i++)
         {
             string wheel = wheelsFitted[i];
             float f = playerHealth.WheelFraction(wheel);
             bool on = playerVisual.HasWheel(wheel) && !(tracked && f <= 0f);
+            if (on) wheelsLeft += f;
             int st;
             if (!on) st = StGone;
             else if (f < 0.35f) st = StSerious;
@@ -351,16 +432,19 @@ public class ArenaHUD : MonoBehaviour
         }
 
         int[] states = { armourState, weaponState, wheelWorst, motorState, battState, boardState };
+        float[] left = { (float)attached / Mathf.Max(1, total), playerHealth.WeaponLost ? 0f : playerHealth.WeaponFraction, wheelsLeft / Mathf.Max(1, wheelsFitted.Count),
+            motorState == StGone ? 0f : playerHealth.EngineFraction, battState == StGone ? 0f : playerHealth.BatteryFraction, boardState == StGone ? 0f : playerHealth.MotherboardFraction };
         for (int i = 0; i < states.Length; i++)
         {
             if (rowSwatch != null && rowSwatch[i] != null) rowSwatch[i].color = SwatchColor(states[i]);
             if (rowText != null && rowText[i] != null)
             {
                 string word = StateWord(states[i]);
-                if (i == 1) word = playerHealth.WeaponLost ? "DESTROYED" : Mathf.CeilToInt(playerHealth.WeaponFraction * 100f) + "%  " + (states[i] == StOk && hp <= RobotHealth.WeaponExposedAt ? "EXPOSED" : word);
+                rowGauge[i].Set(left[i]);
+                if (i == 1) word = playerHealth.WeaponLost ? "DESTROYED" : (states[i] == StOk && hp <= RobotHealth.WeaponExposedAt ? "EXPOSED" : word);
                 else if (i == 2 && wheelWorst == StOk && wheelsFitted.Exists(w => playerVisual.GuardFor(w) == null)) word = "GUARD LOST";
                 else if (i == 2 && tracked && wheelWorst == StGone) word = "TRACK THROWN";
-                rowText[i].text = RowNames[i] + "     " + word;
+                rowText[i].text = word;
                 rowText[i].color = states[i] == StOk ? new Color(1f, 1f, 1f, 0.85f) : SwatchColor(states[i]);
             }
         }
@@ -377,9 +461,20 @@ public class ArenaHUD : MonoBehaviour
             bool burning = b.f.health.IsBurning && !gone;
             b.condition.text = burning ? "ON FIRE" : (gone && b.f.outcome != "" ? b.f.outcome : ArenaUI.ConditionWord(f, gone));
             b.condition.color = gone ? ArenaUI.Dim : (burning ? ArenaUI.Red : ArenaUI.HealthColor(f));
-            b.plate.color = gone ? ArenaUI.DarkSteel : ArenaUI.Steel;
+            RobotHealth h = b.f.health;
+            b.parts[0].Set(gone || h.WeaponLost ? 0f : h.WeaponFraction);
+            b.parts[1].Set(gone ? 0f : DriveLeft(b));
+            b.parts[2].Set(gone || h.BatteryLost ? 0f : h.BatteryFraction);
+            // The plate takes the knock as well.
+            if (f < b.last - 0.015f) b.hit = 1f;
+            b.last = f;
+            b.hit = Mathf.MoveTowards(b.hit, 0f, dt * 3.2f);
+            b.plate.color = gone ? ArenaUI.DarkSteel : Color.Lerp(ArenaUI.Steel, new Color(0.75f, 0.2f, 0.12f), b.hit * 0.7f);
+            b.plate.rectTransform.anchoredPosition = b.home + new Vector2(Mathf.Sin(Time.unscaledTime * 70f), Mathf.Cos(Time.unscaledTime * 57f)) * b.hit * b.hit * 5f;
+            b.pip.color = gone ? new Color(0.09f, 0.09f, 0.1f) : Color.Lerp(h.config.primaryColor, Color.white, 0.08f) * 2f;
         }
 
+        UpdateDials(dt);
         int left = Mathf.CeilToInt(game.TimeLeft);
         clock.text = left / 60 + ":" + (left % 60).ToString("00");
         clock.color = left <= 15 && game.Fighting && Mathf.Repeat(Time.unscaledTime, 1f) < 0.5f ? ArenaUI.Red : ArenaUI.Bone;

@@ -105,7 +105,6 @@ public class RobotController : MonoBehaviour
     private float rightEffort, rightTime, rightRest;
     private float weaponHalfWidth;
     private float nextRamTime;
-    private float nextScrapeTime;
     private int flipTries;
     private float nextFloorKick, nextWobble;
     private static readonly Collider[] overlapBuffer = new Collider[48];
@@ -449,7 +448,6 @@ public class RobotController : MonoBehaviour
             if (dustTimer <= 0f)
             {
                 dustTimer = 0.07f;
-                if (config.metalWheels) fx.Sparks(slipPoint, (Vector3.up * 0.4f - transform.forward * Mathf.Sign(throttle + 0.01f)).normalized, 0.15f + 0.08f * Mathf.Min(maxSlip, 6f));
                 fx.Dust(slipPoint, -transform.forward * Mathf.Sign(throttle + 0.01f) + transform.right * Random.Range(-0.5f, 0.5f), Mathf.Clamp01(maxSlip / 5f));
             }
         }
@@ -654,21 +652,6 @@ public class RobotController : MonoBehaviour
         }
     }
 
-    /// <summary>Bare hull dragging along the floor, a wall or another robot throws sparks.</summary>
-    void OnCollisionStay(Collision collision)
-    {
-        if (Time.time < nextScrapeTime || collision.contactCount == 0) return;
-        Rigidbody other = collision.rigidbody;
-        if (other != null && other.gameObject.layer == DebrisLayer) return;
-        ContactPoint cp = collision.GetContact(0);
-        if (cp.thisCollider is MeshCollider || (other != null && cp.otherCollider is MeshCollider)) return; // tyre
-        Vector3 v = Vector3.ProjectOnPlane(body.GetPointVelocity(cp.point) - (other != null ? other.GetPointVelocity(cp.point) : Vector3.zero), cp.normal);
-        if (v.magnitude < 1.6f) return;
-        nextScrapeTime = Time.time + 0.16f;
-        ArenaFX fx = ArenaFX.Instance;
-        if (fx != null) fx.Scrape(cp.point, (-v.normalized + cp.normal * 0.4f).normalized, Mathf.Clamp01(v.magnitude / 6f));
-    }
-
     /// <summary>Finds where a collider meets the space swept by the spinning weapon.</summary>
     bool TouchesSweep(Collider col, Vector3 hub, Vector3 axis, float reach, out Vector3 point)
     {
@@ -694,9 +677,8 @@ public class RobotController : MonoBehaviour
         Vector3 hub = weaponBody.position;
         Vector3 axis = weaponBody.transform.TransformDirection(weaponJoint.axis).normalized;
         float omega = Vector3.Dot(weaponBody.angularVelocity - body.angularVelocity, axis);
-        bool driven = inputEnabled && !powerCut && !weaponDead && weaponHeld;
         if (Mathf.Abs(omega) > 3f) spinSign = Mathf.Sign(omega);
-        if (Mathf.Abs(omega) < 1f ? !driven : FloorKick(hub, axis, omega) || Clash(hub, axis, omega)) return;
+        if (Mathf.Abs(omega) < 1f || FloorKick(hub, axis, omega) || Clash(hub, axis, omega)) return;
         float reach = config.weaponRadius;
         if (WeaponHot) Fling(hub, reach + 0.05f, axis * omega);
         int count = Physics.OverlapSphereNonAlloc(hub, Mathf.Max(reach, weaponHalfWidth) + 0.06f, overlapBuffer, HitMask, QueryTriggerInteraction.Ignore);
@@ -722,11 +704,11 @@ public class RobotController : MonoBehaviour
         float keep = Mathf.Exp(-5f * dt);
         if (target != null)
         {
-            // As long as the weapon stays on the other robot it keeps grinding: sparks all the time and paint coming off.
-            float power = Mathf.Max(SpinRatio(omega), driven ? 0.5f : 0f);
+            // As long as the weapon turns against the other robot it keeps grinding. The slower it turns, the fewer sparks; none once it has jammed.
+            float power = SpinRatio(omega);
             Vector3 radial = Vector3.ProjectOnPlane(at - hub, axis).normalized, tangent = Vector3.Cross(axis * spinSign, radial);
-            if (ArenaFX.Instance != null && power > 0.05f) ArenaFX.Instance.Grind(at, tangent - radial * 0.25f + Vector3.up * 0.12f, Mathf.Clamp01(power), dt);
-            if (Time.time >= nextGrindMark)
+            if (ArenaFX.Instance != null && power > 0.06f) ArenaFX.Instance.Grind(at, tangent - radial * 0.25f + Vector3.up * 0.12f, Mathf.Clamp01(power), dt);
+            if (power > 0.06f && Time.time >= nextGrindMark)
             {
                 nextGrindMark = Time.time + 0.3f;
                 RobotDamageVisual skin = target.transform.GetComponentInChildren<RobotDamageVisual>();
@@ -767,7 +749,7 @@ public class RobotController : MonoBehaviour
             rb.AddForceAtPosition(v * rb.mass, at, ForceMode.Impulse);
             rb.AddTorque(Random.insideUnitSphere * 9f, ForceMode.VelocityChange);
             GameAudio.Play("clank", at, 0.7f);
-            if (ArenaFX.Instance != null) ArenaFX.Instance.Sparks(at, v.normalized, 0.5f);
+            if (ArenaFX.Instance != null && spin != Vector3.zero) ArenaFX.Instance.Sparks(at, v.normalized, 0.5f);
         }
     }
 
